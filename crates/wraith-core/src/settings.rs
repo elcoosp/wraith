@@ -290,19 +290,23 @@ impl ColorSettings {
                 self.max_colors = Colors::Max(64);
             }
             ContentPreset::CelArt => {
+                // Tuned by A/B against the 1024px mascot fixtures (celab sweeps):
+                // supersample=1 keeps sub-pixel coverage contours (ss=2 loses
+                // ~2x on bad-pixel share), a tight tolerance follows facet
+                // edges, and a lower blotch threshold stops over-absorbing facets.
                 self.prefilter = true;
                 self.gradients = Gradients::Off;
                 self.linework = LineworkPolicy::TopInkOverlay;
-                self.supersample = 2;
+                self.supersample = 1;
                 self.max_colors = Colors::Max(12);
                 self.merge_distance = 0.045;
-                self.min_area_px2 = 20.0;
-                self.tolerance_px = 0.50;
+                self.min_area_px2 = 10.0;
+                self.tolerance_px = 0.20;
                 self.corner_angle_deg = 45.0;
-                self.smooth_iters = 7;
+                self.smooth_iters = 4;
                 self.denoise = DenoiseSettings {
                     max_blotch_fraction: 0.018,
-                    blotch_oklab_threshold: 0.068,
+                    blotch_oklab_threshold: 0.030,
                     sever_noise_bridges: 1,
                 };
             }
@@ -325,6 +329,11 @@ impl ColorSettings {
         self.denoise.blotch_oklab_threshold = self.denoise.blotch_oklab_threshold.clamp(0.0, 0.5);
         self.denoise.sever_noise_bridges = self.denoise.sever_noise_bridges.min(2);
         self.supersample = self.supersample.clamp(1, 3);
+        // Bug guard: the supersampled label path combined with gradient fitting
+        // renders garbage (measured RMSE 41 vs 10). Fall back to 1x.
+        if self.supersample > 1 && self.gradients != Gradients::Off {
+            self.supersample = 1;
+        }
         if let Colors::Max(n) = &mut self.max_colors {
             *n = (*n).clamp(1, 64);
         }
@@ -703,5 +712,22 @@ mod tests {
         assert_eq!(cfg.filter_speckle, bw.filter_speckle);
         assert_eq!(cfg.corner_threshold, bw.corner_threshold);
         assert_eq!(cfg.splice_threshold, bw.splice_threshold);
+    }
+
+    #[test]
+    fn cel_art_preset_and_ss_gradient_guard() {
+        let cel = ColorSettings::default().with_preset(ContentPreset::CelArt).clamped();
+        assert_eq!(cel.supersample, 1);
+        assert_eq!(cel.gradients, Gradients::Off);
+        assert!((cel.tolerance_px - 0.20).abs() < 1e-6);
+        assert!((cel.denoise.blotch_oklab_threshold - 0.030).abs() < 1e-6);
+
+        let guarded = ColorSettings {
+            supersample: 2,
+            gradients: Gradients::Linear,
+            ..ColorSettings::default()
+        }
+        .clamped();
+        assert_eq!(guarded.supersample, 1);
     }
 }
