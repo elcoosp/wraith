@@ -24,7 +24,8 @@ pub fn trace(
         if a < 255 {
             for c in 0..3 {
                 let fg = u32::from(px[c]);
-                px[c] = ((fg * a + 255 * (255 - a) + 127) / 255) as u8;
+                let val = (fg * a + 255 * (255 - a) + 127) / 255;
+                px[c] = u8::try_from(val).expect("val fits in u8");
             }
             px[3] = 255;
         }
