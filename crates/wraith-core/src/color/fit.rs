@@ -245,7 +245,9 @@ pub fn find_corners(dense: &[P], corner_rad: f64) -> (Vec<P>, Vec<bool>) {
         let start = usize::from(skip_first[j]);
         let is_corner = !used[j] && {
             let (prev, curr, next) = (v[(j + m - 1) % m], v[j], v[(j + 1) % m]);
-            len(sub(curr, prev)) >= 3.8 && len(sub(next, curr)) >= 3.8 && turn_angle(prev, curr, next) >= flag_rad
+            len(sub(curr, prev)) >= 3.8
+                && len(sub(next, curr)) >= 3.8
+                && turn_angle(prev, curr, next) >= flag_rad
         };
         for (k, p) in chunk.iter().enumerate().skip(start) {
             out.push(*p);

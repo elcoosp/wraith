@@ -73,7 +73,8 @@ pub fn contours_with_iso(
     iso_level: f32,
 ) -> Vec<Vec<P>> {
     let horiz_id = |x: usize, y: usize| u32::try_from(2 * (y * width + x)).expect("id fits in u32");
-    let vert_id = |x: usize, y: usize| u32::try_from(2 * (y * width + x) + 1).expect("id fits in u32");
+    let vert_id =
+        |x: usize, y: usize| u32::try_from(2 * (y * width + x) + 1).expect("id fits in u32");
     next_edges.clear();
     next_edges.resize(2 * width * height, u32::MAX);
     for span in active {
@@ -92,8 +93,15 @@ pub fn contours_with_iso(
                 if case == 0 || case == 15 {
                     continue;
                 }
-                let (t, b, l, r) = (horiz_id(x, y), horiz_id(x, y + 1), vert_id(x, y), vert_id(x + 1, y));
-                let mut seg = |from: u32, to: u32| next_edges[usize::try_from(from).expect("from fits in usize")] = to;
+                let (t, b, l, r) = (
+                    horiz_id(x, y),
+                    horiz_id(x, y + 1),
+                    vert_id(x, y),
+                    vert_id(x + 1, y),
+                );
+                let mut seg = |from: u32, to: u32| {
+                    next_edges[usize::try_from(from).expect("from fits in usize")] = to
+                };
                 match case {
                     1 => seg(l, t),
                     2 => seg(t, r),
@@ -146,9 +154,9 @@ pub fn contours_with_iso(
         };
         // padded lattice point (px,py) ↔ pixel centre (px-1+0.5, py-1+0.5)
         if horiz {
-            [f64::from(px) + t - 0.5, f64::from(py) - 0.5]
+            [px as f64 + t - 0.5, py as f64 - 0.5]
         } else {
-            [f64::from(px) - 0.5, f64::from(py) + t - 0.5]
+            [px as f64 - 0.5, py as f64 + t - 0.5]
         }
     };
     // Chain walks start from every unvisited edge inside the active tiles.
