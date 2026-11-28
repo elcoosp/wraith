@@ -249,16 +249,8 @@ pub fn trace_color(
             let counts = gradients::rank_pixel_counts(&uniques, work_pixels, &coarse_mix);
             gradients::flat_regions(coarse.len(), &counts)
         };
-        let (overseg_full, overseg_int) = layers::label_quant_error(
-            &uniques,
-            work_pixels,
-            &pal,
-            &mix,
-            &regions,
-            w,
-            h,
-            settings,
-        );
+        let (overseg_full, overseg_int) =
+            layers::label_quant_error(&uniques, work_pixels, &pal, &mix, &regions, w, h, settings);
         let (coarse_full, coarse_int) = layers::label_quant_error(
             &uniques,
             work_pixels,
@@ -271,9 +263,7 @@ pub fn trace_color(
         );
         const FULL_WIN: f64 = 0.97;
         const INTERIOR_LOSS_MAX: f64 = 1.03;
-        if coarse_full < overseg_full * FULL_WIN
-            && coarse_int < overseg_int * INTERIOR_LOSS_MAX
-        {
+        if coarse_full < overseg_full * FULL_WIN && coarse_int < overseg_int * INTERIOR_LOSS_MAX {
             (coarse, coarse_mix, coarse_regions)
         } else {
             (pal, mix, regions)

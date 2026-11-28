@@ -2747,7 +2747,15 @@ mod tests {
             ..ColorSettings::default()
         };
         let mut sw = Stopwatch::default();
-        let out = crate::color::trace_color(&img, &cfg, Background::Color { rgb: [255, 255, 255], tolerance: 0 }, &mut sw);
+        let out = crate::color::trace_color(
+            &img,
+            &cfg,
+            Background::Color {
+                rgb: [255, 255, 255],
+                tolerance: 0,
+            },
+            &mut sw,
+        );
         // Supersampled path may not produce background rect in all cases
         // Just verify it runs without error and produces layers
         assert!(!out.layers.is_empty());
