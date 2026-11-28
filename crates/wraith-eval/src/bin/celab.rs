@@ -10,10 +10,18 @@ use wraith_core::{Settings, convert};
 
 fn srgb_lin(c: f32) -> f32 {
     let c = c / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 fn oklab(p: [u8; 3]) -> [f32; 3] {
-    let (r, g, b) = (srgb_lin(p[0] as f32), srgb_lin(p[1] as f32), srgb_lin(p[2] as f32));
+    let (r, g, b) = (
+        srgb_lin(p[0] as f32),
+        srgb_lin(p[1] as f32),
+        srgb_lin(p[2] as f32),
+    );
     let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
     let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
     let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
@@ -47,7 +55,11 @@ pub fn apply(c: &mut ColorSettings, k: &str, v: &str) {
         "blotch_ok" => c.denoise.blotch_oklab_threshold = f(),
         "sever" => c.denoise.sever_noise_bridges = u(),
         "ink" => {
-            c.linework = if b() { LineworkPolicy::TopInkOverlay } else { LineworkPolicy::AreaSorted }
+            c.linework = if b() {
+                LineworkPolicy::TopInkOverlay
+            } else {
+                LineworkPolicy::AreaSorted
+            }
         }
         "grad" => {
             c.gradients = match v {
@@ -108,21 +120,39 @@ fn main() {
                 s2 += (d * d) as f64;
                 mx = mx.max(d.abs());
             }
-            if mx > 40 { bad += 1; }
+            if mx > 40 {
+                bad += 1;
+            }
             let (la, lb) = (oklab([r0[0], r0[1], r0[2]]), oklab([r1[0], r1[1], r1[2]]));
-            let de = ((la[0] - lb[0]).powi(2) + (la[1] - lb[1]).powi(2) + (la[2] - lb[2]).powi(2)).sqrt();
+            let de = ((la[0] - lb[0]).powi(2) + (la[1] - lb[1]).powi(2) + (la[2] - lb[2]).powi(2))
+                .sqrt();
             des.push(de);
             let ink_o = luma(r1) < 70.0;
-            if ink_o && ink_ref[i] { inter += 1; }
-            if ink_o || ink_ref[i] { uni += 1; }
+            if ink_o && ink_ref[i] {
+                inter += 1;
+            }
+            if ink_o || ink_ref[i] {
+                uni += 1;
+            }
             let t = (mx as f32 / 128.0).min(1.0);
-            let px = if mx < 8 { [0, 0, 0] } else if t < 0.5 {
-                [(t * 2.0 * 255.0) as u8, (t * 2.0 * 255.0) as u8, 255 - (t * 2.0 * 255.0) as u8]
-            } else { [255, (255.0 * (1.0 - (t - 0.5) * 2.0)) as u8, 0] };
+            let px = if mx < 8 {
+                [0, 0, 0]
+            } else if t < 0.5 {
+                [
+                    (t * 2.0 * 255.0) as u8,
+                    (t * 2.0 * 255.0) as u8,
+                    255 - (t * 2.0 * 255.0) as u8,
+                ]
+            } else {
+                [255, (255.0 * (1.0 - (t - 0.5) * 2.0)) as u8, 0]
+            };
             heat.put_pixel((i as u32) % w, (i as u32) / w, image::Rgb(px));
         }
         heat.save(out.join(format!("{name}.diff.png"))).unwrap();
-        image::RgbImage::from_raw(w, h, ren.clone()).unwrap().save(out.join(format!("{name}.render.png"))).unwrap();
+        image::RgbImage::from_raw(w, h, ren.clone())
+            .unwrap()
+            .save(out.join(format!("{name}.render.png")))
+            .unwrap();
         des.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let de_mean = des.iter().map(|&x| x as f64).sum::<f64>() / n as f64;
         let de99 = des[(n as f64 * 0.99) as usize];
@@ -130,10 +160,20 @@ fn main() {
         let m = wraith_core::compare(&refrgb, &ren, 3);
         println!(
             "{:<22}{:>7.0}{:>6}{:>8}{:>8.1}{:>8.2}{:>8.3}{:>8.4}{:>8.3}{:>8.4}{:>8.4}",
-            name, ms, o.stats.palette_size, o.stats.path_count,
-            o.svg.len() as f64 / 1024.0, rmse, bad as f64 * 100.0 / n as f64, de_mean, de99, m.ssim,
+            name,
+            ms,
+            o.stats.palette_size,
+            o.stats.path_count,
+            o.svg.len() as f64 / 1024.0,
+            rmse,
+            bad as f64 * 100.0 / n as f64,
+            de_mean,
+            de99,
+            m.ssim,
             inter as f64 / uni.max(1) as f64
         );
     }
 }
-fn luma(p: &[u8]) -> f32 { 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32 }
+fn luma(p: &[u8]) -> f32 {
+    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+}

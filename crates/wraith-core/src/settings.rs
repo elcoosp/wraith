@@ -716,7 +716,9 @@ mod tests {
 
     #[test]
     fn cel_art_preset_and_ss_gradient_guard() {
-        let cel = ColorSettings::default().with_preset(ContentPreset::CelArt).clamped();
+        let cel = ColorSettings::default()
+            .with_preset(ContentPreset::CelArt)
+            .clamped();
         assert_eq!(cel.supersample, 1);
         assert_eq!(cel.gradients, Gradients::Off);
         assert!((cel.tolerance_px - 0.20).abs() < 1e-6);

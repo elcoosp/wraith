@@ -159,7 +159,12 @@ fn trace_bounds(trace: &ColorTrace) -> Option<(f64, f64, f64, f64)> {
             }
         }
     }
-    any.then_some((x0.floor().max(0.0), y0.floor().max(0.0), x1.ceil(), y1.ceil()))
+    any.then_some((
+        x0.floor().max(0.0),
+        y0.floor().max(0.0),
+        x1.ceil(),
+        y1.ceil(),
+    ))
 }
 
 /// Serializes the geometric trace into a minimal SVG document.
@@ -173,16 +178,22 @@ pub fn write_svg(trace: &ColorTrace) -> String {
 pub fn write_svg_with_options(trace: &ColorTrace, trim_viewbox: bool) -> String {
     let mut out = String::with_capacity(4096);
     let (vx, vy, vw, vh) = if trim_viewbox {
-        trace_bounds(trace).map_or((0.0, 0.0, trace.width as f64, trace.height as f64), |(x0, y0, x1, y1)| {
-            (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
-        })
+        trace_bounds(trace).map_or(
+            (0.0, 0.0, trace.width as f64, trace.height as f64),
+            |(x0, y0, x1, y1)| (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)),
+        )
     } else {
         (0.0, 0.0, trace.width as f64, trace.height as f64)
     };
     let _ = write!(
         out,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"{} {} {} {}\">",
-        num(vw), num(vh), num(vx), num(vy), num(vw), num(vh)
+        num(vw),
+        num(vh),
+        num(vx),
+        num(vy),
+        num(vw),
+        num(vh)
     );
     if !trace.gradients.is_empty() {
         out.push_str("<defs>");

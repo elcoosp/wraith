@@ -138,7 +138,13 @@ fn ellipse_dev(pts: &[P], cx: f64, cy: f64, rx: f64, ry: f64, theta_deg: f64) ->
 /// before any primitive is accepted, so fragments and slivers of multi-ring
 /// layers can never be promoted to filled shapes.
 #[must_use]
-pub fn detect_ring(dense: &[P], start: P, segs: &[Seg], tol: f64, layer_area: f64) -> Option<Shape> {
+pub fn detect_ring(
+    dense: &[P],
+    start: P,
+    segs: &[Seg],
+    tol: f64,
+    layer_area: f64,
+) -> Option<Shape> {
     let prim_tol = PRIMITIVE_TOL.max(tol * 0.8);
     let has_lines = segs.iter().any(|s| matches!(s, Seg::Line(..)));
     if !has_lines {

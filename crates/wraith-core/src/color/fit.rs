@@ -711,7 +711,11 @@ pub(crate) fn fit_rings_parallel(
                 let no_cor = vec![false; pre.len()];
                 smooth_ring(&mut pre, &no_cor, smooth.min(3));
             }
-            let eff_corner = if smooth >= 5 { corner_rad.max(1.05) } else { corner_rad };
+            let eff_corner = if smooth >= 5 {
+                corner_rad.max(1.05)
+            } else {
+                corner_rad
+            };
             let (mut ring2, mut cor) = find_corners(&pre, eff_corner);
             let line_tol = (3.0 * tol).clamp(0.6, 1.2);
             smooth_ring(&mut ring2, &cor, smooth);

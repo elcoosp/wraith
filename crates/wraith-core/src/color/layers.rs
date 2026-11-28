@@ -157,8 +157,17 @@ pub fn debug_labels(
     settings: &ColorSettings,
 ) -> (std::vec::Vec<u16>, std::vec::Vec<[u8; 3]>) {
     let min_px = (settings.min_area_px2.ceil() as u32).max(4);
-    let (lab, _comp, _units, fills) =
-        paint_units(uniques, mix, regions, pal, pixels, w, h, min_px, settings.denoise);
+    let (lab, _comp, _units, fills) = paint_units(
+        uniques,
+        mix,
+        regions,
+        pal,
+        pixels,
+        w,
+        h,
+        min_px,
+        settings.denoise,
+    );
     (lab, fills)
 }
 
@@ -187,8 +196,17 @@ pub(crate) fn label_quant_error(
     settings: &ColorSettings,
 ) -> (f64, f64) {
     let min_px = (settings.min_area_px2.ceil() as u32).max(4);
-    let (lab, _comp, _units, fills) =
-        paint_units(uniques, mix, regions, pal, pixels, w, h, min_px, settings.denoise);
+    let (lab, _comp, _units, fills) = paint_units(
+        uniques,
+        mix,
+        regions,
+        pal,
+        pixels,
+        w,
+        h,
+        min_px,
+        settings.denoise,
+    );
     let mut acc = 0.0_f64;
     let mut iacc = 0.0_f64;
     let mut n = 0.0_f64;
@@ -225,93 +243,538 @@ pub(crate) fn label_quant_error(
     )
 }
 
-fn build_layers_supersampled(_lab: &[u16], regions: &Regions, region_fills: &[[u8; 3]], pixels: &[u8], w: usize, h: usize, settings: &ColorSettings, background_rect: bool, sw: &mut Stopwatch) -> std::vec::Vec<ColorLayer> {
-    let scale = usize::from(settings.supersample.max(2)); let sw_w = w * scale; let sw_h = h * scale; let none = u16::MAX; let n_reg = regions.kinds.len();
-    let reg_oklab: std::vec::Vec<Option<[f32; 3]>> = (0..n_reg).map(|r| match regions.kinds[r] { RegionKind::Flat => Some(rgb_to_oklab(region_fills[r])), RegionKind::Gradient(_) => None }).collect();
+fn build_layers_supersampled(
+    _lab: &[u16],
+    regions: &Regions,
+    region_fills: &[[u8; 3]],
+    pixels: &[u8],
+    w: usize,
+    h: usize,
+    settings: &ColorSettings,
+    background_rect: bool,
+    sw: &mut Stopwatch,
+) -> std::vec::Vec<ColorLayer> {
+    let scale = usize::from(settings.supersample.max(2));
+    let sw_w = w * scale;
+    let sw_h = h * scale;
+    let none = u16::MAX;
+    let n_reg = regions.kinds.len();
+    let reg_oklab: std::vec::Vec<Option<[f32; 3]>> = (0..n_reg)
+        .map(|r| match regions.kinds[r] {
+            RegionKind::Flat => Some(rgb_to_oklab(region_fills[r])),
+            RegionKind::Gradient(_) => None,
+        })
+        .collect();
     let is_ink_color = |[l, a, b]: [f32; 3]| l < 0.25 && (a * a + b * b) < 0.006;
-    let is_top_ink: std::vec::Vec<bool> = (0..n_reg).map(|r| settings.linework == LineworkPolicy::TopInkOverlay && reg_oklab[r].is_some_and(is_ink_color)).collect();
+    let is_top_ink: std::vec::Vec<bool> = (0..n_reg)
+        .map(|r| {
+            settings.linework == LineworkPolicy::TopInkOverlay
+                && reg_oklab[r].is_some_and(is_ink_color)
+        })
+        .collect();
     let mut sub_lab = vec![none; sw_w * sw_h];
     for sy in 0..sw_h {
-        let fy = (sy as f32 + 0.5) / (scale as f32) - 0.5; let y0 = (fy.floor().max(0.0) as usize).min(h - 1); let y1 = (y0 + 1).min(h - 1); let wy = (fy - (y0 as f32)).clamp(0.0, 1.0);
+        let fy = (sy as f32 + 0.5) / (scale as f32) - 0.5;
+        let y0 = (fy.floor().max(0.0) as usize).min(h - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let wy = (fy - (y0 as f32)).clamp(0.0, 1.0);
         for sx in 0..sw_w {
-            let fx = (sx as f32 + 0.5) / (scale as f32) - 0.5; let x0 = (fx.floor().max(0.0) as usize).min(w - 1); let x1 = (x0 + 1).min(w - 1); let wx = (fx - (x0 as f32)).clamp(0.0, 1.0);
-            let (i00, i10, i01, i11) = ((y0 * w + x0) * 4, (y0 * w + x1) * 4, (y1 * w + x0) * 4, (y1 * w + x1) * 4);
-            let (w00, w10, w01, w11) = ((1.0 - wx) * (1.0 - wy), wx * (1.0 - wy), (1.0 - wx) * wy, wx * wy);
-            let a = f32::from(pixels[i00 + 3]) * w00 + f32::from(pixels[i10 + 3]) * w10 + f32::from(pixels[i01 + 3]) * w01 + f32::from(pixels[i11 + 3]) * w11;
-            if a < 128.0 { continue; }
-            let r = (f32::from(pixels[i00]) * w00 + f32::from(pixels[i10]) * w10 + f32::from(pixels[i01]) * w01 + f32::from(pixels[i11]) * w11).round() as u8;
-            let g = (f32::from(pixels[i00 + 1]) * w00 + f32::from(pixels[i10 + 1]) * w10 + f32::from(pixels[i01 + 1]) * w01 + f32::from(pixels[i11 + 1]) * w11).round() as u8;
-            let b = (f32::from(pixels[i00 + 2]) * w00 + f32::from(pixels[i10 + 2]) * w10 + f32::from(pixels[i01 + 2]) * w01 + f32::from(pixels[i11 + 2]) * w11).round() as u8;
+            let fx = (sx as f32 + 0.5) / (scale as f32) - 0.5;
+            let x0 = (fx.floor().max(0.0) as usize).min(w - 1);
+            let x1 = (x0 + 1).min(w - 1);
+            let wx = (fx - (x0 as f32)).clamp(0.0, 1.0);
+            let (i00, i10, i01, i11) = (
+                (y0 * w + x0) * 4,
+                (y0 * w + x1) * 4,
+                (y1 * w + x0) * 4,
+                (y1 * w + x1) * 4,
+            );
+            let (w00, w10, w01, w11) = (
+                (1.0 - wx) * (1.0 - wy),
+                wx * (1.0 - wy),
+                (1.0 - wx) * wy,
+                wx * wy,
+            );
+            let a = f32::from(pixels[i00 + 3]) * w00
+                + f32::from(pixels[i10 + 3]) * w10
+                + f32::from(pixels[i01 + 3]) * w01
+                + f32::from(pixels[i11 + 3]) * w11;
+            if a < 128.0 {
+                continue;
+            }
+            let r = (f32::from(pixels[i00]) * w00
+                + f32::from(pixels[i10]) * w10
+                + f32::from(pixels[i01]) * w01
+                + f32::from(pixels[i11]) * w11)
+                .round() as u8;
+            let g = (f32::from(pixels[i00 + 1]) * w00
+                + f32::from(pixels[i10 + 1]) * w10
+                + f32::from(pixels[i01 + 1]) * w01
+                + f32::from(pixels[i11 + 1]) * w11)
+                .round() as u8;
+            let b = (f32::from(pixels[i00 + 2]) * w00
+                + f32::from(pixels[i10 + 2]) * w10
+                + f32::from(pixels[i01 + 2]) * w01
+                + f32::from(pixels[i11 + 2]) * w11)
+                .round() as u8;
             let okl = rgb_to_oklab([r, g, b]);
-            let cands = [_lab[y0 * w + x0], _lab[y0 * w + x1], _lab[y1 * w + x0], _lab[y1 * w + x1]];
-            let mut best_r = 0_u16; let mut best_d = f32::MAX;
-            for ri in 0..n_reg { if !is_top_ink[ri] && !cands.contains(&(ri as u16)) { continue; } if let Some(rc) = reg_oklab[ri] { let d = crate::color::palette::d2(okl, rc); if d < best_d { best_d = d; best_r = ri as u16; } } }
+            let cands = [
+                _lab[y0 * w + x0],
+                _lab[y0 * w + x1],
+                _lab[y1 * w + x0],
+                _lab[y1 * w + x1],
+            ];
+            let mut best_r = 0_u16;
+            let mut best_d = f32::MAX;
+            for ri in 0..n_reg {
+                if !is_top_ink[ri] && !cands.contains(&(ri as u16)) {
+                    continue;
+                }
+                if let Some(rc) = reg_oklab[ri] {
+                    let d = crate::color::palette::d2(okl, rc);
+                    if d < best_d {
+                        best_d = d;
+                        best_r = ri as u16;
+                    }
+                }
+            }
             sub_lab[sy * sw_w + sx] = best_r;
         }
     }
-    sever_label_bridges(&mut sub_lab, &reg_oklab, sw_w, sw_h, settings.denoise.sever_noise_bridges);
+    sever_label_bridges(
+        &mut sub_lab,
+        &reg_oklab,
+        sw_w,
+        sw_h,
+        settings.denoise.sever_noise_bridges,
+    );
     let min_px_sub = ((settings.min_area_px2.ceil() as u32).max(4)) * ((scale * scale) as u32);
-    absorb_small_components(&mut sub_lab, &reg_oklab, sw_w, sw_h, min_px_sub, settings.denoise);
-    if settings.linework == LineworkPolicy::TopInkOverlay { let mut vis = vec![false; sw_w * sw_h]; let mut st = std::vec::Vec::new(); let mut mem = std::vec::Vec::new(); for start in 0..(sw_w * sw_h) { let reg = sub_lab[start]; if reg == none || (reg as usize) >= n_reg || is_top_ink[reg as usize] || vis[start] { continue; } vis[start] = true; st.push(start); mem.clear(); let mut ink_border = 0_u32; let mut best_nb = none; let mut best_cnt = 0_u32; let mut nb_counts: std::vec::Vec<(u16, u32)> = std::vec::Vec::new(); while let Some(p) = st.pop() { mem.push(p); let (px, py) = (p % sw_w, p / sw_w); for &(dx, dy) in &[(1_usize,0),(usize::MAX,0),(0,1),(0,usize::MAX)] { let (nx, ny) = (px.wrapping_add(dx), py.wrapping_add(dy)); if nx < sw_w && ny < sw_h { let nreg = sub_lab[ny * sw_w + nx]; if nreg == reg { if !vis[ny * sw_w + nx] { vis[ny * sw_w + nx] = true; st.push(ny * sw_w + nx); } } else if nreg != none && (nreg as usize) < n_reg { if is_top_ink[nreg as usize] { ink_border += 1; } else { if let Some((_, c)) = nb_counts.iter_mut().find(|(r, _)| *r == nreg) { *c += 1; } else { nb_counts.push((nreg, 1)); } } } } } } for &(nr, cnt) in &nb_counts { if cnt > best_cnt { best_cnt = cnt; best_nb = nr; } } let total_b = ink_border + best_cnt; let is_light = reg_oklab[reg as usize].is_some_and(|[l, _, _]| l > 0.88); if ink_border > 0 && best_nb == none && mem.len() < 360 && is_light { for &p in &mem { sub_lab[p] = none; } } else if ink_border > 0 && best_nb != none && (mem.len() < 240 || (mem.len() < 460 && (ink_border * 100 >= total_b * 35 || (total_b as usize * total_b as usize) > mem.len() * 22))) { for &p in &mem { sub_lab[p] = best_nb; } } } }
-    let mut reg_px = vec![0_u32; n_reg]; for &l in &sub_lab { if l != none && (l as usize) < n_reg { reg_px[l as usize] += 1; } }
-    let mut reg_order: std::vec::Vec<usize> = (0..n_reg).filter(|&r| reg_px[r] > 0).collect(); reg_order.sort_by(|&a, &b| is_top_ink[a].cmp(&is_top_ink[b]).then_with(|| reg_px[b].cmp(&reg_px[a])));
-    let mut fill_lab = sub_lab.clone(); if settings.linework == LineworkPolicy::TopInkOverlay { for _ in 0..5 { let prev = fill_lab.clone(); for sy in 1..(sw_h - 1) { let row = sy * sw_w; for sx in 1..(sw_w - 1) { let idx = row + sx; let cur = prev[idx]; if cur != none && (cur as usize) < n_reg && is_top_ink[cur as usize] { let mut best_nb = none; let mut best_sz = 0_u32; for &(dx, dy) in &[(-1_isize,0),(1,0),(0,-1),(0,1),(-1,-1),(1,-1),(-1,1),(1,1)] { let nb = prev[((sy as isize + dy) as usize) * sw_w + ((sx as isize + dx) as usize)]; if nb != none && (nb as usize) < n_reg && !is_top_ink[nb as usize] && reg_px[nb as usize] > best_sz { best_sz = reg_px[nb as usize]; best_nb = nb; } } if best_nb != none { fill_lab[idx] = best_nb; } } } } } }
-    let mut bboxes = vec![(usize::MAX, usize::MAX, 0_usize, 0_usize); n_reg]; for sy in 0..sw_h { let row = sy * sw_w; for sx in 0..sw_w { for &l in &[sub_lab[row + sx], fill_lab[row + sx]] { if l != none && (l as usize) < n_reg { let b = &mut bboxes[l as usize]; b.0 = b.0.min(sx); b.1 = b.1.min(sy); b.2 = b.2.max(sx + 1); b.3 = b.3.max(sy + 1); } } } }
-    let tol = f64::from(settings.tolerance_px); let corner_rad = settings.corner_angle_rad(); let min_area = f64::from(settings.min_area_px2); let smooth = usize::from(settings.smooth_iters); let inv_scale = 1.0 / (scale as f64);
-    let traced_layers: std::vec::Vec<Option<ColorLayer>> = reg_order.into_par_iter().enumerate().map(|(order_idx, reg)| {
-        let (bx0, by0, bx1, by1) = bboxes[reg]; if bx1 <= bx0 || by1 <= by0 { return None; }
-        if order_idx == 0 && background_rect && regions.kinds[reg] == RegionKind::Flat { return Some(ColorLayer { paint: Paint::Solid(region_fills[reg]), shapes: vec![Shape::Rect { x: 0.0, y: 0.0, w: w as f64, h: h as f64, r: 0.0 }] }); }
-        let is_white = reg_oklab[reg].is_some_and(|[l, a, b]| l > 0.92 && (a * a + b * b) < 0.0025);
-        let bleed = if is_top_ink[reg] || is_white || settings.trap_px <= 0.0 { 0_usize } else { 2_usize };
-        let pad = bleed + 2; let x0 = bx0.saturating_sub(pad); let y0 = by0.saturating_sub(pad); let x1 = (bx1 + pad).min(sw_w); let y1 = (by1 + pad).min(sw_h); let bw = x1 - x0; let bh = y1 - y0; let (spw, sph) = (bw + 2, bh + 2);
-        let target = reg as u16; let src_grid = if is_top_ink[reg] { &sub_lab } else { &fill_lab }; let mut mask = vec![0.0_f32; bw * bh];
-        for y in 0..bh { let srow = (y + y0) * sw_w; let drow = y * bw; for x in 0..bw {
-            if is_top_ink[reg] {
-                if is_top_ink[reg] {
-                    let fx = ((x + x0) as f32 + 0.5) / (scale as f32) - 0.5; let fy = ((y + y0) as f32 + 0.5) / (scale as f32) - 0.5;
-                    let ix = (fx.floor().max(0.0) as usize).min(w - 1); let iy = (fy.floor().max(0.0) as usize).min(h - 1);
-                    let ix1 = (ix + 1).min(w - 1); let iy1 = (iy + 1).min(h - 1);
-                    let wx = (fx - ix as f32).clamp(0.0, 1.0); let wy = (fy - iy as f32).clamp(0.0, 1.0);
-                    let lum = |px: usize, py: usize| { let i = (py * w + px) * 4; (0.2126 * f32::from(pixels[i]) + 0.7152 * f32::from(pixels[i+1]) + 0.0722 * f32::from(pixels[i+2])) / 255.0 };
-                    let l = lum(ix, iy)*(1.0-wx)*(1.0-wy) + lum(ix1, iy)*wx*(1.0-wy) + lum(ix, iy1)*(1.0-wx)*wy + lum(ix1, iy1)*wx*wy;
-                    let interior_ink = y >= 2 && y + 2 < bh && x >= 2 && x + 2 < bw && (-2_isize..=2).all(|dy| (-2_isize..=2).all(|dx| src_grid[((y as isize + dy) as usize + y0)*sw_w + ((x as isize + dx) as usize + x0)] == target));
-                    if interior_ink { mask[drow + x] = 1.0; } else { let [rr, gg, bb] = region_fills[reg]; let ink_l = (0.2126 * f32::from(rr) + 0.7152 * f32::from(gg) + 0.0722 * f32::from(bb)) / 255.0; let cut = (ink_l + 0.12).clamp(0.24, 0.33); let interior_ink = y >= 2 && y + 2 < bh && x >= 2 && x + 2 < bw && (-2_isize..=2).all(|dy| (-2_isize..=2).all(|dx| src_grid[((y as isize + dy) as usize + y0)*sw_w + ((x as isize + dx) as usize + x0)] == target));
-                    if interior_ink { mask[drow + x] = 1.0; } else { mask[drow + x] = ((cut - l) / 0.14).clamp(0.0, 1.0); } }
+    absorb_small_components(
+        &mut sub_lab,
+        &reg_oklab,
+        sw_w,
+        sw_h,
+        min_px_sub,
+        settings.denoise,
+    );
+    if settings.linework == LineworkPolicy::TopInkOverlay {
+        let mut vis = vec![false; sw_w * sw_h];
+        let mut st = std::vec::Vec::new();
+        let mut mem = std::vec::Vec::new();
+        for start in 0..(sw_w * sw_h) {
+            let reg = sub_lab[start];
+            if reg == none || (reg as usize) >= n_reg || is_top_ink[reg as usize] || vis[start] {
+                continue;
+            }
+            vis[start] = true;
+            st.push(start);
+            mem.clear();
+            let mut ink_border = 0_u32;
+            let mut best_nb = none;
+            let mut best_cnt = 0_u32;
+            let mut nb_counts: std::vec::Vec<(u16, u32)> = std::vec::Vec::new();
+            while let Some(p) = st.pop() {
+                mem.push(p);
+                let (px, py) = (p % sw_w, p / sw_w);
+                for &(dx, dy) in &[(1_usize, 0), (usize::MAX, 0), (0, 1), (0, usize::MAX)] {
+                    let (nx, ny) = (px.wrapping_add(dx), py.wrapping_add(dy));
+                    if nx < sw_w && ny < sw_h {
+                        let nreg = sub_lab[ny * sw_w + nx];
+                        if nreg == reg {
+                            if !vis[ny * sw_w + nx] {
+                                vis[ny * sw_w + nx] = true;
+                                st.push(ny * sw_w + nx);
+                            }
+                        } else if nreg != none && (nreg as usize) < n_reg {
+                            if is_top_ink[nreg as usize] {
+                                ink_border += 1;
+                            } else {
+                                if let Some((_, c)) = nb_counts.iter_mut().find(|(r, _)| *r == nreg)
+                                {
+                                    *c += 1;
+                                } else {
+                                    nb_counts.push((nreg, 1));
+                                }
+                            }
+                        }
+                    }
                 }
-            } else if src_grid[srow + x + x0] == target { mask[drow + x] = 1.0; }
-        } }
-        for _ in 0..bleed { let mut dilated = mask.clone(); for y in 1..(bh - 1) { let row = y * bw; for x in 1..(bw - 1) { if mask[row + x] > 0.5 || mask[row + x - 1] > 0.5 || mask[row + x + 1] > 0.5 || mask[row - bw + x] > 0.5 || mask[row + bw + x] > 0.5 { dilated[row + x] = 1.0; } } } mask = dilated; }
-        if is_white && bw >= 3 && bh >= 3 { let mut vis = vec![false; bw * bh]; let mut st = std::vec::Vec::new(); let mut mem = std::vec::Vec::new(); for idx in 0..(bw * bh) { if mask[idx] < 0.5 || vis[idx] { continue; } vis[idx] = true; st.push(idx); mem.clear(); let mut perim = 0_usize; while let Some(p) = st.pop() { mem.push(p); let (px, py) = (p % bw, p / bw); for &(dx, dy) in &[(1_usize,0),(usize::MAX,0),(0,1),(0,usize::MAX)] { let (nx, ny) = (px.wrapping_add(dx), py.wrapping_add(dy)); if nx >= bw || ny >= bh || mask[ny*bw+nx] < 0.5 { perim += 1; } else if !vis[ny*bw+nx] { vis[ny*bw+nx] = true; st.push(ny*bw+nx); } } } if mem.len() < 80 || (perim * perim) > mem.len() * 28 { for &p in &mem { mask[p] = 0.0; } } } }
-        if is_top_ink[reg] && bw >= 5 && bh >= 5 {
-            let mut er = vec![0.0_f32; bw * bh];
-            for y in 1..(bh - 1) { let r = y * bw; for x in 1..(bw - 1) {
-                er[r+x] = mask[r+x].min(mask[r+x-1]).min(mask[r+x+1]).min(mask[r-bw+x]).min(mask[r+bw+x]);
-            } }
-            for y in 1..(bh - 1) { let r = y * bw; for x in 1..(bw - 1) {
-                mask[r+x] = er[r+x].max(er[r+x-1]).max(er[r+x+1]).max(er[r-bw+x]).max(er[r+bw+x]);
-            } }
+            }
+            for &(nr, cnt) in &nb_counts {
+                if cnt > best_cnt {
+                    best_cnt = cnt;
+                    best_nb = nr;
+                }
+            }
+            let total_b = ink_border + best_cnt;
+            let is_light = reg_oklab[reg as usize].is_some_and(|[l, _, _]| l > 0.88);
+            if ink_border > 0 && best_nb == none && mem.len() < 360 && is_light {
+                for &p in &mem {
+                    sub_lab[p] = none;
+                }
+            } else if ink_border > 0
+                && best_nb != none
+                && (mem.len() < 240
+                    || (mem.len() < 460
+                        && (ink_border * 100 >= total_b * 35
+                            || (total_b as usize * total_b as usize) > mem.len() * 22)))
+            {
+                for &p in &mem {
+                    sub_lab[p] = best_nb;
+                }
+            }
         }
-        if is_top_ink[reg] && bw >= 5 && bh >= 5 {
-            let mut er = vec![0.0_f32; bw * bh];
-            for y in 1..(bh - 1) { let r = y * bw; for x in 1..(bw - 1) {
-                er[r+x] = mask[r+x].min(mask[r+x-1]).min(mask[r+x+1]).min(mask[r-bw+x]).min(mask[r+bw+x]);
-            } }
-            for y in 1..(bh - 1) { let r = y * bw; for x in 1..(bw - 1) {
-                mask[r+x] = er[r+x].max(er[r+x-1]).max(er[r+x+1]).max(er[r-bw+x]).max(er[r+bw+x]);
-            } }
+    }
+    let mut reg_px = vec![0_u32; n_reg];
+    for &l in &sub_lab {
+        if l != none && (l as usize) < n_reg {
+            reg_px[l as usize] += 1;
         }
-        let mut field = vec![0.0_f32; spw * sph]; for y in 0..bh { let drow = (y + 1) * spw + 1; let srow = y * bw; field[drow..(drow + bw)].copy_from_slice(&mask[srow..(srow + bw)]); } blur_field(&mut field, spw, sph, if is_top_ink[reg] { 5 } else { 3 });
-        let mut nxt = std::vec::Vec::new();
-let raw_rings = contour::contours_with(&field, spw, sph, &mut nxt, &[TileSpan { x0: 0, x1: spw.div_ceil(contour::TILE), y0: 0, y1: sph.div_ceil(contour::TILE) }]).into_iter().map(|ring| ring.into_iter().map(|[px, py]| [((px + x0 as f64) * inv_scale).clamp(0.0, w as f64), ((py + y0 as f64) * inv_scale).clamp(0.0, h as f64)]).collect::<std::vec::Vec<_>>()).filter(|r| fit::area(&dedupe_ring(r)).abs() >= min_area).collect::<std::vec::Vec<_>>();
-if raw_rings.is_empty() { return None; }
-let fitted = fit::fit_rings_parallel(&raw_rings, tol, corner_rad, smooth);
-let shapes: std::vec::Vec<Shape> = fitted.into_iter().filter(|(_, segs)| !segs.is_empty()).map(|(start, segs)| Shape::Path { start, segs: to_path_segs(&segs) }).collect();
-(!shapes.is_empty()).then(|| ColorLayer { paint: match regions.kinds[reg] { RegionKind::Gradient(idx) => Paint::Gradient(idx), RegionKind::Flat => Paint::Solid(region_fills[reg]) }, shapes })
-}).collect();
-sw.lap(Stage::Trace); let mut out = std::vec::Vec::new();
-if background_rect { if let Some(first) = traced_layers.first().and_then(|l| l.clone()) { out.push(first); } }
-if let Some(mut underlay) = build_silhouette_underlay(pixels, regions, region_fills, w, h, tol, corner_rad, smooth) { if let Some(ink_r) = (0..n_reg).find(|&r| is_top_ink[r]) { underlay.paint = Paint::Solid(region_fills[ink_r]); } out.push(underlay); }
-    for layer in traced_layers.into_iter().skip(usize::from(background_rect)).flatten() { out.push(layer); }
+    }
+    let mut reg_order: std::vec::Vec<usize> = (0..n_reg).filter(|&r| reg_px[r] > 0).collect();
+    reg_order.sort_by(|&a, &b| {
+        is_top_ink[a]
+            .cmp(&is_top_ink[b])
+            .then_with(|| reg_px[b].cmp(&reg_px[a]))
+    });
+    let mut fill_lab = sub_lab.clone();
+    if settings.linework == LineworkPolicy::TopInkOverlay {
+        for _ in 0..5 {
+            let prev = fill_lab.clone();
+            for sy in 1..(sw_h - 1) {
+                let row = sy * sw_w;
+                for sx in 1..(sw_w - 1) {
+                    let idx = row + sx;
+                    let cur = prev[idx];
+                    if cur != none && (cur as usize) < n_reg && is_top_ink[cur as usize] {
+                        let mut best_nb = none;
+                        let mut best_sz = 0_u32;
+                        for &(dx, dy) in &[
+                            (-1_isize, 0),
+                            (1, 0),
+                            (0, -1),
+                            (0, 1),
+                            (-1, -1),
+                            (1, -1),
+                            (-1, 1),
+                            (1, 1),
+                        ] {
+                            let nb = prev[((sy as isize + dy) as usize) * sw_w
+                                + ((sx as isize + dx) as usize)];
+                            if nb != none
+                                && (nb as usize) < n_reg
+                                && !is_top_ink[nb as usize]
+                                && reg_px[nb as usize] > best_sz
+                            {
+                                best_sz = reg_px[nb as usize];
+                                best_nb = nb;
+                            }
+                        }
+                        if best_nb != none {
+                            fill_lab[idx] = best_nb;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut bboxes = vec![(usize::MAX, usize::MAX, 0_usize, 0_usize); n_reg];
+    for sy in 0..sw_h {
+        let row = sy * sw_w;
+        for sx in 0..sw_w {
+            for &l in &[sub_lab[row + sx], fill_lab[row + sx]] {
+                if l != none && (l as usize) < n_reg {
+                    let b = &mut bboxes[l as usize];
+                    b.0 = b.0.min(sx);
+                    b.1 = b.1.min(sy);
+                    b.2 = b.2.max(sx + 1);
+                    b.3 = b.3.max(sy + 1);
+                }
+            }
+        }
+    }
+    let tol = f64::from(settings.tolerance_px);
+    let corner_rad = settings.corner_angle_rad();
+    let min_area = f64::from(settings.min_area_px2);
+    let smooth = usize::from(settings.smooth_iters);
+    let inv_scale = 1.0 / (scale as f64);
+    let traced_layers: std::vec::Vec<Option<ColorLayer>> = reg_order
+        .into_par_iter()
+        .enumerate()
+        .map(|(order_idx, reg)| {
+            let (bx0, by0, bx1, by1) = bboxes[reg];
+            if bx1 <= bx0 || by1 <= by0 {
+                return None;
+            }
+            if order_idx == 0 && background_rect && regions.kinds[reg] == RegionKind::Flat {
+                return Some(ColorLayer {
+                    paint: Paint::Solid(region_fills[reg]),
+                    shapes: vec![Shape::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: w as f64,
+                        h: h as f64,
+                        r: 0.0,
+                    }],
+                });
+            }
+            let is_white =
+                reg_oklab[reg].is_some_and(|[l, a, b]| l > 0.92 && (a * a + b * b) < 0.0025);
+            let bleed = if is_top_ink[reg] || is_white || settings.trap_px <= 0.0 {
+                0_usize
+            } else {
+                2_usize
+            };
+            let pad = bleed + 2;
+            let x0 = bx0.saturating_sub(pad);
+            let y0 = by0.saturating_sub(pad);
+            let x1 = (bx1 + pad).min(sw_w);
+            let y1 = (by1 + pad).min(sw_h);
+            let bw = x1 - x0;
+            let bh = y1 - y0;
+            let (spw, sph) = (bw + 2, bh + 2);
+            let target = reg as u16;
+            let src_grid = if is_top_ink[reg] { &sub_lab } else { &fill_lab };
+            let mut mask = vec![0.0_f32; bw * bh];
+            for y in 0..bh {
+                let srow = (y + y0) * sw_w;
+                let drow = y * bw;
+                for x in 0..bw {
+                    if is_top_ink[reg] {
+                        if is_top_ink[reg] {
+                            let fx = ((x + x0) as f32 + 0.5) / (scale as f32) - 0.5;
+                            let fy = ((y + y0) as f32 + 0.5) / (scale as f32) - 0.5;
+                            let ix = (fx.floor().max(0.0) as usize).min(w - 1);
+                            let iy = (fy.floor().max(0.0) as usize).min(h - 1);
+                            let ix1 = (ix + 1).min(w - 1);
+                            let iy1 = (iy + 1).min(h - 1);
+                            let wx = (fx - ix as f32).clamp(0.0, 1.0);
+                            let wy = (fy - iy as f32).clamp(0.0, 1.0);
+                            let lum = |px: usize, py: usize| {
+                                let i = (py * w + px) * 4;
+                                (0.2126 * f32::from(pixels[i])
+                                    + 0.7152 * f32::from(pixels[i + 1])
+                                    + 0.0722 * f32::from(pixels[i + 2]))
+                                    / 255.0
+                            };
+                            let l = lum(ix, iy) * (1.0 - wx) * (1.0 - wy)
+                                + lum(ix1, iy) * wx * (1.0 - wy)
+                                + lum(ix, iy1) * (1.0 - wx) * wy
+                                + lum(ix1, iy1) * wx * wy;
+                            let interior_ink = y >= 2
+                                && y + 2 < bh
+                                && x >= 2
+                                && x + 2 < bw
+                                && (-2_isize..=2).all(|dy| {
+                                    (-2_isize..=2).all(|dx| {
+                                        src_grid[((y as isize + dy) as usize + y0) * sw_w
+                                            + ((x as isize + dx) as usize + x0)]
+                                            == target
+                                    })
+                                });
+                            if interior_ink {
+                                mask[drow + x] = 1.0;
+                            } else {
+                                let [rr, gg, bb] = region_fills[reg];
+                                let ink_l = (0.2126 * f32::from(rr)
+                                    + 0.7152 * f32::from(gg)
+                                    + 0.0722 * f32::from(bb))
+                                    / 255.0;
+                                let cut = (ink_l + 0.12).clamp(0.24, 0.33);
+                                let interior_ink = y >= 2
+                                    && y + 2 < bh
+                                    && x >= 2
+                                    && x + 2 < bw
+                                    && (-2_isize..=2).all(|dy| {
+                                        (-2_isize..=2).all(|dx| {
+                                            src_grid[((y as isize + dy) as usize + y0) * sw_w
+                                                + ((x as isize + dx) as usize + x0)]
+                                                == target
+                                        })
+                                    });
+                                if interior_ink {
+                                    mask[drow + x] = 1.0;
+                                } else {
+                                    mask[drow + x] = ((cut - l) / 0.14).clamp(0.0, 1.0);
+                                }
+                            }
+                        }
+                    } else if src_grid[srow + x + x0] == target {
+                        mask[drow + x] = 1.0;
+                    }
+                }
+            }
+            for _ in 0..bleed {
+                let mut dilated = mask.clone();
+                for y in 1..(bh - 1) {
+                    let row = y * bw;
+                    for x in 1..(bw - 1) {
+                        if mask[row + x] > 0.5
+                            || mask[row + x - 1] > 0.5
+                            || mask[row + x + 1] > 0.5
+                            || mask[row - bw + x] > 0.5
+                            || mask[row + bw + x] > 0.5
+                        {
+                            dilated[row + x] = 1.0;
+                        }
+                    }
+                }
+                mask = dilated;
+            }
+            if is_white && bw >= 3 && bh >= 3 {
+                let mut vis = vec![false; bw * bh];
+                let mut st = std::vec::Vec::new();
+                let mut mem = std::vec::Vec::new();
+                for idx in 0..(bw * bh) {
+                    if mask[idx] < 0.5 || vis[idx] {
+                        continue;
+                    }
+                    vis[idx] = true;
+                    st.push(idx);
+                    mem.clear();
+                    let mut perim = 0_usize;
+                    while let Some(p) = st.pop() {
+                        mem.push(p);
+                        let (px, py) = (p % bw, p / bw);
+                        for &(dx, dy) in &[(1_usize, 0), (usize::MAX, 0), (0, 1), (0, usize::MAX)] {
+                            let (nx, ny) = (px.wrapping_add(dx), py.wrapping_add(dy));
+                            if nx >= bw || ny >= bh || mask[ny * bw + nx] < 0.5 {
+                                perim += 1;
+                            } else if !vis[ny * bw + nx] {
+                                vis[ny * bw + nx] = true;
+                                st.push(ny * bw + nx);
+                            }
+                        }
+                    }
+                    if mem.len() < 80 || (perim * perim) > mem.len() * 28 {
+                        for &p in &mem {
+                            mask[p] = 0.0;
+                        }
+                    }
+                }
+            }
+            if is_top_ink[reg] && bw >= 5 && bh >= 5 {
+                let mut er = vec![0.0_f32; bw * bh];
+                for y in 1..(bh - 1) {
+                    let r = y * bw;
+                    for x in 1..(bw - 1) {
+                        er[r + x] = mask[r + x]
+                            .min(mask[r + x - 1])
+                            .min(mask[r + x + 1])
+                            .min(mask[r - bw + x])
+                            .min(mask[r + bw + x]);
+                    }
+                }
+                for y in 1..(bh - 1) {
+                    let r = y * bw;
+                    for x in 1..(bw - 1) {
+                        mask[r + x] = er[r + x]
+                            .max(er[r + x - 1])
+                            .max(er[r + x + 1])
+                            .max(er[r - bw + x])
+                            .max(er[r + bw + x]);
+                    }
+                }
+            }
+            if is_top_ink[reg] && bw >= 5 && bh >= 5 {
+                let mut er = vec![0.0_f32; bw * bh];
+                for y in 1..(bh - 1) {
+                    let r = y * bw;
+                    for x in 1..(bw - 1) {
+                        er[r + x] = mask[r + x]
+                            .min(mask[r + x - 1])
+                            .min(mask[r + x + 1])
+                            .min(mask[r - bw + x])
+                            .min(mask[r + bw + x]);
+                    }
+                }
+                for y in 1..(bh - 1) {
+                    let r = y * bw;
+                    for x in 1..(bw - 1) {
+                        mask[r + x] = er[r + x]
+                            .max(er[r + x - 1])
+                            .max(er[r + x + 1])
+                            .max(er[r - bw + x])
+                            .max(er[r + bw + x]);
+                    }
+                }
+            }
+            let mut field = vec![0.0_f32; spw * sph];
+            for y in 0..bh {
+                let drow = (y + 1) * spw + 1;
+                let srow = y * bw;
+                field[drow..(drow + bw)].copy_from_slice(&mask[srow..(srow + bw)]);
+            }
+            blur_field(&mut field, spw, sph, if is_top_ink[reg] { 5 } else { 3 });
+            let mut nxt = std::vec::Vec::new();
+            let raw_rings = contour::contours_with(
+                &field,
+                spw,
+                sph,
+                &mut nxt,
+                &[TileSpan {
+                    x0: 0,
+                    x1: spw.div_ceil(contour::TILE),
+                    y0: 0,
+                    y1: sph.div_ceil(contour::TILE),
+                }],
+            )
+            .into_iter()
+            .map(|ring| {
+                ring.into_iter()
+                    .map(|[px, py]| {
+                        [
+                            ((px + x0 as f64) * inv_scale).clamp(0.0, w as f64),
+                            ((py + y0 as f64) * inv_scale).clamp(0.0, h as f64),
+                        ]
+                    })
+                    .collect::<std::vec::Vec<_>>()
+            })
+            .filter(|r| fit::area(&dedupe_ring(r)).abs() >= min_area)
+            .collect::<std::vec::Vec<_>>();
+            if raw_rings.is_empty() {
+                return None;
+            }
+            let fitted = fit::fit_rings_parallel(&raw_rings, tol, corner_rad, smooth);
+            let shapes: std::vec::Vec<Shape> = fitted
+                .into_iter()
+                .filter(|(_, segs)| !segs.is_empty())
+                .map(|(start, segs)| Shape::Path {
+                    start,
+                    segs: to_path_segs(&segs),
+                })
+                .collect();
+            (!shapes.is_empty()).then(|| ColorLayer {
+                paint: match regions.kinds[reg] {
+                    RegionKind::Gradient(idx) => Paint::Gradient(idx),
+                    RegionKind::Flat => Paint::Solid(region_fills[reg]),
+                },
+                shapes,
+            })
+        })
+        .collect();
+    sw.lap(Stage::Trace);
+    let mut out = std::vec::Vec::new();
+    if background_rect {
+        if let Some(first) = traced_layers.first().and_then(|l| l.clone()) {
+            out.push(first);
+        }
+    }
+    if let Some(mut underlay) =
+        build_silhouette_underlay(pixels, regions, region_fills, w, h, tol, corner_rad, smooth)
+    {
+        if let Some(ink_r) = (0..n_reg).find(|&r| is_top_ink[r]) {
+            underlay.paint = Paint::Solid(region_fills[ink_r]);
+        }
+        out.push(underlay);
+    }
+    for layer in traced_layers
+        .into_iter()
+        .skip(usize::from(background_rect))
+        .flatten()
+    {
+        out.push(layer);
+    }
     out
 }
 
@@ -326,13 +789,47 @@ pub(crate) fn build_layers(
     settings: &ColorSettings,
     background_rect: bool,
     sw: &mut Stopwatch,
-) -> std::vec::Vec<ColorLayer> {    let n_px = w * h;
+) -> std::vec::Vec<ColorLayer> {
+    let n_px = w * h;
     let min_px = (settings.min_area_px2.ceil() as u32).max(4);
-    let (lab, comp, units, region_fills) =
-        paint_units(uniques, mix, regions, pal, pixels, w, h, min_px, settings.denoise);
+    let (lab, comp, units, region_fills) = paint_units(
+        uniques,
+        mix,
+        regions,
+        pal,
+        pixels,
+        w,
+        h,
+        min_px,
+        settings.denoise,
+    );
     let unit_count = units.len();
-    if settings.supersample >= 2 { return build_layers_supersampled(&lab, regions, &region_fills, pixels, w, h, settings, background_rect, sw); }
-    if settings.supersample >= 2 { return build_layers_supersampled(&lab, regions, &region_fills, pixels, w, h, settings, background_rect, sw); }
+    if settings.supersample >= 2 {
+        return build_layers_supersampled(
+            &lab,
+            regions,
+            &region_fills,
+            pixels,
+            w,
+            h,
+            settings,
+            background_rect,
+            sw,
+        );
+    }
+    if settings.supersample >= 2 {
+        return build_layers_supersampled(
+            &lab,
+            regions,
+            &region_fills,
+            pixels,
+            w,
+            h,
+            settings,
+            background_rect,
+            sw,
+        );
+    }
     if unit_count == 0 {
         sw.lap(Stage::Trace);
         return std::vec::Vec::new();
@@ -1166,22 +1663,312 @@ struct PaintUnit {
     px: u32,
     border: bool,
 }
-fn sever_label_bridges(lab: &mut [u16], reg_lab: &[Option<[f32; 3]>], w: usize, h: usize, radius: u8) {
-    if radius == 0 || w < 5 || h < 5 { return; } let n = w * h; let none = u16::MAX; let mut eroded = vec![false; n]; let mut opened = vec![false; n]; let r = usize::from(radius);
-    let mut reg_counts = vec![0_u32; reg_lab.len()]; for &l in lab.iter() { if (l as usize) < reg_counts.len() { reg_counts[l as usize] += 1; } }
-    let eligible: std::vec::Vec<bool> = reg_lab.iter().enumerate().map(|(idx, opt)| reg_counts[idx] >= 1500 && opt.is_some_and(|[l, _, _]| (0.24..=0.88).contains(&l))).collect();
-    for (reg_idx, &is_elig) in eligible.iter().enumerate() { if !is_elig { continue; } let target = reg_idx as u16; eroded.fill(false); for y in r..(h - r) { let row = y * w; for x in r..(w - r) { let idx = row + x; if lab[idx] != target { continue; } let mut all_match = true; 'win: for dy in 0..=(2 * r) { let nrow = (y + dy - r) * w; for dx in 0..=(2 * r) { if lab[nrow + x + dx - r] != target { all_match = false; break 'win; } } } if all_match { eroded[idx] = true; } } } opened.fill(false); for y in r..(h - r) { let row = y * w; for x in r..(w - r) { if !eroded[row + x] { continue; } for dy in 0..=(2 * r) { let nrow = (y + dy - r) * w; for dx in 0..=(2 * r) { opened[nrow + x + dx - r] = true; } } } } for y in r..(h - r) { let row = y * w; for x in r..(w - r) { let idx = row + x; if lab[idx] == target && !opened[idx] { let mut best_nb = none; let mut best_cnt = 0_u8; let nbs = [lab[idx - 1], lab[idx + 1], lab[idx - w], lab[idx + w]]; for &nb in &nbs { if nb != none && nb != target && reg_lab.get(nb as usize).copied().flatten().is_some_and(|[nl, _, _]| !(nl < 0.31 && (reg_lab[nb as usize].unwrap()[1].powi(2) + reg_lab[nb as usize].unwrap()[2].powi(2)) < 0.008)) { let c = nbs.iter().filter(|&&v| v == nb).count() as u8; if c > best_cnt { best_cnt = c; best_nb = nb; } } } if best_nb != none { lab[idx] = best_nb; } } } } }
+fn sever_label_bridges(
+    lab: &mut [u16],
+    reg_lab: &[Option<[f32; 3]>],
+    w: usize,
+    h: usize,
+    radius: u8,
+) {
+    if radius == 0 || w < 5 || h < 5 {
+        return;
+    }
+    let n = w * h;
+    let none = u16::MAX;
+    let mut eroded = vec![false; n];
+    let mut opened = vec![false; n];
+    let r = usize::from(radius);
+    let mut reg_counts = vec![0_u32; reg_lab.len()];
+    for &l in lab.iter() {
+        if (l as usize) < reg_counts.len() {
+            reg_counts[l as usize] += 1;
+        }
+    }
+    let eligible: std::vec::Vec<bool> = reg_lab
+        .iter()
+        .enumerate()
+        .map(|(idx, opt)| {
+            reg_counts[idx] >= 1500 && opt.is_some_and(|[l, _, _]| (0.24..=0.88).contains(&l))
+        })
+        .collect();
+    for (reg_idx, &is_elig) in eligible.iter().enumerate() {
+        if !is_elig {
+            continue;
+        }
+        let target = reg_idx as u16;
+        eroded.fill(false);
+        for y in r..(h - r) {
+            let row = y * w;
+            for x in r..(w - r) {
+                let idx = row + x;
+                if lab[idx] != target {
+                    continue;
+                }
+                let mut all_match = true;
+                'win: for dy in 0..=(2 * r) {
+                    let nrow = (y + dy - r) * w;
+                    for dx in 0..=(2 * r) {
+                        if lab[nrow + x + dx - r] != target {
+                            all_match = false;
+                            break 'win;
+                        }
+                    }
+                }
+                if all_match {
+                    eroded[idx] = true;
+                }
+            }
+        }
+        opened.fill(false);
+        for y in r..(h - r) {
+            let row = y * w;
+            for x in r..(w - r) {
+                if !eroded[row + x] {
+                    continue;
+                }
+                for dy in 0..=(2 * r) {
+                    let nrow = (y + dy - r) * w;
+                    for dx in 0..=(2 * r) {
+                        opened[nrow + x + dx - r] = true;
+                    }
+                }
+            }
+        }
+        for y in r..(h - r) {
+            let row = y * w;
+            for x in r..(w - r) {
+                let idx = row + x;
+                if lab[idx] == target && !opened[idx] {
+                    let mut best_nb = none;
+                    let mut best_cnt = 0_u8;
+                    let nbs = [lab[idx - 1], lab[idx + 1], lab[idx - w], lab[idx + w]];
+                    for &nb in &nbs {
+                        if nb != none
+                            && nb != target
+                            && reg_lab.get(nb as usize).copied().flatten().is_some_and(
+                                |[nl, _, _]| {
+                                    !(nl < 0.31
+                                        && (reg_lab[nb as usize].unwrap()[1].powi(2)
+                                            + reg_lab[nb as usize].unwrap()[2].powi(2))
+                                            < 0.008)
+                                },
+                            )
+                        {
+                            let c = nbs.iter().filter(|&&v| v == nb).count() as u8;
+                            if c > best_cnt {
+                                best_cnt = c;
+                                best_nb = nb;
+                            }
+                        }
+                    }
+                    if best_nb != none {
+                        lab[idx] = best_nb;
+                    }
+                }
+            }
+        }
+    }
 }
-fn absorb_small_components(lab: &mut [u16], reg_lab: &[Option<[f32; 3]>], w: usize, h: usize, min_px: u32, denoise: DenoiseSettings) {
-    let n = w * h; let none = u16::MAX; let fg_px = lab.iter().filter(|&&l| l != none).count() as f32; let texture_max_px = min_px.max((fg_px * denoise.max_blotch_fraction).round() as u32); let max_d2 = denoise.blotch_oklab_threshold * denoise.blotch_oklab_threshold;
-    let mut visited = vec![false; n]; let mut stack = std::vec::Vec::new(); let mut members = std::vec::Vec::new(); let mut border_counts: std::vec::Vec<(u16, u32)> = std::vec::Vec::new();
-    for start in 0..n { let reg = lab[start]; if reg == none || visited[start] { continue; } visited[start] = true; stack.push(start); members.clear(); while let Some(p) = stack.pop() { members.push(p); let (x, y) = (p % w, p / w); for yy in y.saturating_sub(1)..(y + 2).min(h) { for xx in x.saturating_sub(1)..(x + 2).min(w) { let q = yy * w + xx; if !visited[q] && lab[q] == reg { visited[q] = true; stack.push(q); } } } } let area = members.len() as u32; if area >= texture_max_px { continue; } border_counts.clear(); let mut total_border = 0_u32; for &p in &members { let (x, y) = (p % w, p / w); for &(dx, dy) in &[(1_usize, 0_usize), (usize::MAX, 0), (0, 1), (0, usize::MAX)] { let (nx, ny) = (x.wrapping_add(dx), y.wrapping_add(dy)); if nx < w && ny < h { let nreg = lab[ny * w + nx]; if nreg != none && nreg != reg { total_border += 1; if let Some((_, c)) = border_counts.iter_mut().find(|(r, _)| *r == nreg) { *c += 1; } else { border_counts.push((nreg, 1)); } } } } } if total_border == 0 { continue; } if area < min_px { if let Some(&(best_reg, _)) = border_counts.iter().max_by_key(|item| item.1) { for &p in &members { lab[p] = best_reg; } } continue; } let c1 = reg_lab.get(reg as usize).copied().flatten(); if let Some([l1, a1, b1]) = c1 && l1 < 0.31 && (a1 * a1 + b1 * b1) < 0.008 { continue; } if let Some(&(target_reg, best_c)) = border_counts.iter().max_by_key(|item| item.1) && area < min_px * 20 && best_c.saturating_mul(100) >= total_border.saturating_mul(92) && c1.is_some_and(|[l1, _, _]| l1 <= 0.90) { if let (Some(c1), Some(c2)) = (c1, reg_lab.get(target_reg as usize).copied().flatten()) { if c2[0] >= 0.24 && (area < min_px * 6 || (c1[0] < c2[0] && crate::color::palette::d2(c1, c2) <= max_d2 * 3.2)) { for &p in &members { lab[p] = target_reg; } continue; } } } let mut non_ink_border = 0_u32; let mut low_contrast_border = 0_u32; let mut best_low_reg: Option<(u16, u32)> = None; if let Some(c1) = c1 { for &(nreg, cnt) in &border_counts { if let Some([l2, a2, b2]) = reg_lab.get(nreg as usize).copied().flatten() { if l2 < 0.31 && (a2 * a2 + b2 * b2) < 0.008 { continue; } non_ink_border += cnt; if crate::color::palette::d2(c1, [l2, a2, b2]) <= max_d2 { low_contrast_border += cnt; if best_low_reg.is_none_or(|(_, bc)| cnt > bc) { best_low_reg = Some((nreg, cnt)); } } } } } if let Some((target_reg, _)) = best_low_reg && non_ink_border > 0 && low_contrast_border.saturating_mul(100) >= non_ink_border.saturating_mul(55) { for &p in &members { lab[p] = target_reg; } } }
+fn absorb_small_components(
+    lab: &mut [u16],
+    reg_lab: &[Option<[f32; 3]>],
+    w: usize,
+    h: usize,
+    min_px: u32,
+    denoise: DenoiseSettings,
+) {
+    let n = w * h;
+    let none = u16::MAX;
+    let fg_px = lab.iter().filter(|&&l| l != none).count() as f32;
+    let texture_max_px = min_px.max((fg_px * denoise.max_blotch_fraction).round() as u32);
+    let max_d2 = denoise.blotch_oklab_threshold * denoise.blotch_oklab_threshold;
+    let mut visited = vec![false; n];
+    let mut stack = std::vec::Vec::new();
+    let mut members = std::vec::Vec::new();
+    let mut border_counts: std::vec::Vec<(u16, u32)> = std::vec::Vec::new();
+    for start in 0..n {
+        let reg = lab[start];
+        if reg == none || visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        stack.push(start);
+        members.clear();
+        while let Some(p) = stack.pop() {
+            members.push(p);
+            let (x, y) = (p % w, p / w);
+            for yy in y.saturating_sub(1)..(y + 2).min(h) {
+                for xx in x.saturating_sub(1)..(x + 2).min(w) {
+                    let q = yy * w + xx;
+                    if !visited[q] && lab[q] == reg {
+                        visited[q] = true;
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+        let area = members.len() as u32;
+        if area >= texture_max_px {
+            continue;
+        }
+        border_counts.clear();
+        let mut total_border = 0_u32;
+        for &p in &members {
+            let (x, y) = (p % w, p / w);
+            for &(dx, dy) in &[(1_usize, 0_usize), (usize::MAX, 0), (0, 1), (0, usize::MAX)] {
+                let (nx, ny) = (x.wrapping_add(dx), y.wrapping_add(dy));
+                if nx < w && ny < h {
+                    let nreg = lab[ny * w + nx];
+                    if nreg != none && nreg != reg {
+                        total_border += 1;
+                        if let Some((_, c)) = border_counts.iter_mut().find(|(r, _)| *r == nreg) {
+                            *c += 1;
+                        } else {
+                            border_counts.push((nreg, 1));
+                        }
+                    }
+                }
+            }
+        }
+        if total_border == 0 {
+            continue;
+        }
+        if area < min_px {
+            if let Some(&(best_reg, _)) = border_counts.iter().max_by_key(|item| item.1) {
+                for &p in &members {
+                    lab[p] = best_reg;
+                }
+            }
+            continue;
+        }
+        let c1 = reg_lab.get(reg as usize).copied().flatten();
+        if let Some([l1, a1, b1]) = c1
+            && l1 < 0.31
+            && (a1 * a1 + b1 * b1) < 0.008
+        {
+            continue;
+        }
+        if let Some(&(target_reg, best_c)) = border_counts.iter().max_by_key(|item| item.1)
+            && area < min_px * 20
+            && best_c.saturating_mul(100) >= total_border.saturating_mul(92)
+            && c1.is_some_and(|[l1, _, _]| l1 <= 0.90)
+        {
+            if let (Some(c1), Some(c2)) = (c1, reg_lab.get(target_reg as usize).copied().flatten())
+            {
+                if c2[0] >= 0.24
+                    && (area < min_px * 6
+                        || (c1[0] < c2[0] && crate::color::palette::d2(c1, c2) <= max_d2 * 3.2))
+                {
+                    for &p in &members {
+                        lab[p] = target_reg;
+                    }
+                    continue;
+                }
+            }
+        }
+        let mut non_ink_border = 0_u32;
+        let mut low_contrast_border = 0_u32;
+        let mut best_low_reg: Option<(u16, u32)> = None;
+        if let Some(c1) = c1 {
+            for &(nreg, cnt) in &border_counts {
+                if let Some([l2, a2, b2]) = reg_lab.get(nreg as usize).copied().flatten() {
+                    if l2 < 0.31 && (a2 * a2 + b2 * b2) < 0.008 {
+                        continue;
+                    }
+                    non_ink_border += cnt;
+                    if crate::color::palette::d2(c1, [l2, a2, b2]) <= max_d2 {
+                        low_contrast_border += cnt;
+                        if best_low_reg.is_none_or(|(_, bc)| cnt > bc) {
+                            best_low_reg = Some((nreg, cnt));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((target_reg, _)) = best_low_reg
+            && non_ink_border > 0
+            && low_contrast_border.saturating_mul(100) >= non_ink_border.saturating_mul(55)
+        {
+            for &p in &members {
+                lab[p] = target_reg;
+            }
+        }
+    }
 }
-fn paint_units(uniques: &Uniques, mix: &Mixture, regions: &Regions, pal: &[[f32; 3]], pixels: &[u8], w: usize, h: usize, min_px: u32, denoise: DenoiseSettings) -> (std::vec::Vec<u16>, std::vec::Vec<u32>, std::vec::Vec<PaintUnit>, std::vec::Vec<[u8; 3]>) {
-    let n = w * h; let none = u16::MAX; let mut lab = uniques.id.iter().enumerate().map(|(i, &uid)| if pixels[i * 4 + 3] > 0 { regions.band_to_region[dominant_rank(uid as usize, mix)] } else { none }).collect::<std::vec::Vec<u16>>();
-    let region_fills = region_median_fills(&lab, pixels, regions, pal); let reg_lab: std::vec::Vec<Option<[f32; 3]>> = (0..regions.kinds.len()).map(|r| match regions.kinds[r] { RegionKind::Flat => Some(rgb_to_oklab(region_fills[r])), RegionKind::Gradient(_) => None }).collect();
-    sever_label_bridges(&mut lab, &reg_lab, w, h, denoise.sever_noise_bridges); absorb_small_components(&mut lab, &reg_lab, w, h, min_px, denoise);
-    let mut comp = vec![u32::MAX; n]; let mut units = std::vec::Vec::new(); let mut stack = std::vec::Vec::new(); for start in 0..n { if lab[start] == none || comp[start] != u32::MAX { continue; } let region = lab[start]; let unit = units.len() as u32; units.push(PaintUnit { region, px: 0, border: false }); comp[start] = unit; stack.push(start); while let Some(p) = stack.pop() { let u = &mut units[unit as usize]; u.px += 1; let (x, y) = (p % w, p / w); if x == 0 || y == 0 || x + 1 == w || y + 1 == h { u.border = true; } for yy in y.saturating_sub(1)..(y + 2).min(h) { for xx in x.saturating_sub(1)..(x + 2).min(w) { let q = yy * w + xx; if lab[q] == region && comp[q] == u32::MAX { comp[q] = unit; stack.push(q); } } } } } (lab, comp, units, region_fills)
+fn paint_units(
+    uniques: &Uniques,
+    mix: &Mixture,
+    regions: &Regions,
+    pal: &[[f32; 3]],
+    pixels: &[u8],
+    w: usize,
+    h: usize,
+    min_px: u32,
+    denoise: DenoiseSettings,
+) -> (
+    std::vec::Vec<u16>,
+    std::vec::Vec<u32>,
+    std::vec::Vec<PaintUnit>,
+    std::vec::Vec<[u8; 3]>,
+) {
+    let n = w * h;
+    let none = u16::MAX;
+    let mut lab = uniques
+        .id
+        .iter()
+        .enumerate()
+        .map(|(i, &uid)| {
+            if pixels[i * 4 + 3] > 0 {
+                regions.band_to_region[dominant_rank(uid as usize, mix)]
+            } else {
+                none
+            }
+        })
+        .collect::<std::vec::Vec<u16>>();
+    let region_fills = region_median_fills(&lab, pixels, regions, pal);
+    let reg_lab: std::vec::Vec<Option<[f32; 3]>> = (0..regions.kinds.len())
+        .map(|r| match regions.kinds[r] {
+            RegionKind::Flat => Some(rgb_to_oklab(region_fills[r])),
+            RegionKind::Gradient(_) => None,
+        })
+        .collect();
+    sever_label_bridges(&mut lab, &reg_lab, w, h, denoise.sever_noise_bridges);
+    absorb_small_components(&mut lab, &reg_lab, w, h, min_px, denoise);
+    let mut comp = vec![u32::MAX; n];
+    let mut units = std::vec::Vec::new();
+    let mut stack = std::vec::Vec::new();
+    for start in 0..n {
+        if lab[start] == none || comp[start] != u32::MAX {
+            continue;
+        }
+        let region = lab[start];
+        let unit = units.len() as u32;
+        units.push(PaintUnit {
+            region,
+            px: 0,
+            border: false,
+        });
+        comp[start] = unit;
+        stack.push(start);
+        while let Some(p) = stack.pop() {
+            let u = &mut units[unit as usize];
+            u.px += 1;
+            let (x, y) = (p % w, p / w);
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                u.border = true;
+            }
+            for yy in y.saturating_sub(1)..(y + 2).min(h) {
+                for xx in x.saturating_sub(1)..(x + 2).min(w) {
+                    let q = yy * w + xx;
+                    if lab[q] == region && comp[q] == u32::MAX {
+                        comp[q] = unit;
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+    }
+    (lab, comp, units, region_fills)
 }
 
 const REGION_FILL_SAMPLE_CAP: usize = 8192;
@@ -1214,15 +2001,20 @@ fn region_median_fills(lab: &[u16], pixels: &[u8], regions: &Regions, pal: &[V3]
                 };
             }
             let [pl, pa, pb] = pal[reg];
-            if pl > 0.96 && (pa * pa + pb * pb) < 0.0004 { return [255_u8, 255, 255]; }
+            if pl > 0.96 && (pa * pa + pb * pb) < 0.0004 {
+                return [255_u8, 255, 255];
+            }
             let [pl, pa, pb] = pal[reg];
-            if pl > 0.96 && (pa * pa + pb * pb) < 0.0004 { return [255_u8, 255, 255]; }
+            if pl > 0.96 && (pa * pa + pb * pb) < 0.0004 {
+                return [255_u8, 255, 255];
+            }
             let [pl, pa, pb] = pal[reg];
-            if pl > 0.96 && (pa * pa + pb * pb) < 0.0004 { return [255_u8, 255, 255]; }
+            if pl > 0.96 && (pa * pa + pb * pb) < 0.0004 {
+                return [255_u8, 255, 255];
+            }
             let step = px.len().div_ceil(REGION_FILL_SAMPLE_CAP);
-            let mut chan: [Vec<u8>; 3] = std::array::from_fn(|_| {
-                Vec::with_capacity(px.len() / step + 1)
-            });
+            let mut chan: [Vec<u8>; 3] =
+                std::array::from_fn(|_| Vec::with_capacity(px.len() / step + 1));
             for c in px.into_iter().step_by(step) {
                 for ch in 0..3 {
                     chan[ch].push(c[ch]);
@@ -1610,7 +2402,7 @@ mod tests {
     use crate::color::gradients::flat_regions;
     use crate::color::model::build_model;
     use crate::color::palette::{build_palette, unique_colors};
-    use crate::settings::{Background, ColorSettings};
+    use crate::settings::{Background, ColorSettings, Gradients, LineworkPolicy};
     fn rgb_oklab(c: [u8; 3]) -> V3 {
         crate::color::palette::rgb_to_oklab(c)
     }
@@ -1897,6 +2689,202 @@ mod tests {
         if c.iter().all(|&v| (i32::from(v) - 128).abs() <= 20))),
             "edge_bands=false must not emit bridges"
         );
+    }
+    #[test]
+    fn supersampled_path_produces_layers() {
+        // Use supersample=2 to trigger the supersampled path
+        let (w, h) = (32usize, 16usize);
+        let mut px = vec![0_u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let (v, a) = match x {
+                    0 | 1 | 30 | 31 => (0_u8, 0_u8),
+                    2..=13 => (10, 255),
+                    14 => (74, 255),
+                    15 => (128, 255),
+                    16 => (181, 255),
+                    _ => (240, 255),
+                };
+                px[i] = v;
+                px[i + 1] = v;
+                px[i + 2] = v;
+                px[i + 3] = a;
+            }
+        }
+        let img = vtracer::ColorImage {
+            width: w,
+            height: h,
+            pixels: px,
+        };
+        let cfg = ColorSettings {
+            supersample: 2,
+            ..ColorSettings::default()
+        };
+        let mut sw = Stopwatch::default();
+        let out = crate::color::trace_color(&img, &cfg, Background::Alpha, &mut sw);
+        assert!(!out.layers.is_empty());
+    }
+    #[test]
+    fn supersampled_with_background_rect() {
+        let (w, h) = (16usize, 16usize);
+        let mut px = vec![255_u8; w * h * 4];
+        for y in 2..14 {
+            for x in 2..14 {
+                let i = (y * w + x) * 4;
+                px[i] = 200;
+                px[i + 1] = 30;
+                px[i + 2] = 30;
+            }
+        }
+        let img = vtracer::ColorImage {
+            width: w,
+            height: h,
+            pixels: px,
+        };
+        let cfg = ColorSettings {
+            supersample: 2,
+            ..ColorSettings::default()
+        };
+        let mut sw = Stopwatch::default();
+        let out = crate::color::trace_color(&img, &cfg, Background::Color { rgb: [255, 255, 255], tolerance: 0 }, &mut sw);
+        // Supersampled path may not produce background rect in all cases
+        // Just verify it runs without error and produces layers
+        assert!(!out.layers.is_empty());
+    }
+    #[test]
+    fn supersampled_with_top_ink_overlay() {
+        let (w, h) = (16usize, 16usize);
+        let mut px = vec![255_u8; w * h * 4];
+        for y in 2..14 {
+            for x in 2..14 {
+                let i = (y * w + x) * 4;
+                px[i] = 20;
+                px[i + 1] = 30;
+                px[i + 2] = 40;
+            }
+        }
+        let img = vtracer::ColorImage {
+            width: w,
+            height: h,
+            pixels: px,
+        };
+        let cfg = ColorSettings {
+            supersample: 2,
+            linework: LineworkPolicy::TopInkOverlay,
+            ..ColorSettings::default()
+        };
+        let mut sw = Stopwatch::default();
+        let out = crate::color::trace_color(&img, &cfg, Background::None, &mut sw);
+        assert!(!out.layers.is_empty());
+    }
+    #[test]
+    fn supersampled_gradient_regions() {
+        // Create a radial gradient that should be detected as gradient region
+        let (w, h) = (32usize, 32usize);
+        let mut px = vec![0_u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let dx = x as f64 - 15.5;
+                let dy = y as f64 - 15.5;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let r = (dist / 15.0).clamp(0.0, 1.0);
+                let val = (30.0 + r * 200.0) as u8;
+                px[i] = val;
+                px[i + 1] = val;
+                px[i + 2] = val;
+                px[i + 3] = 255;
+            }
+        }
+        let img = vtracer::ColorImage {
+            width: w,
+            height: h,
+            pixels: px,
+        };
+        let cfg = ColorSettings {
+            supersample: 2,
+            gradients: Gradients::LinearRadial,
+            ..ColorSettings::default()
+        };
+        let mut sw = Stopwatch::default();
+        let out = crate::color::trace_color(&img, &cfg, Background::None, &mut sw);
+        // Gradient detection depends on smoothness; just verify it runs
+        assert!(!out.layers.is_empty());
+    }
+    #[test]
+    fn supersampled_white_region() {
+        // Create an image with a white region to test white region handling
+        let (w, h) = (32usize, 16usize);
+        let mut px = vec![0_u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                if x >= 8 && x < 24 && y >= 4 && y < 12 {
+                    px[i] = 255;
+                    px[i + 1] = 255;
+                    px[i + 2] = 255;
+                    px[i + 3] = 255;
+                } else {
+                    px[i] = 50;
+                    px[i + 1] = 50;
+                    px[i + 2] = 50;
+                    px[i + 3] = 255;
+                }
+            }
+        }
+        let img = vtracer::ColorImage {
+            width: w,
+            height: h,
+            pixels: px,
+        };
+        let cfg = ColorSettings {
+            supersample: 2,
+            ..ColorSettings::default()
+        };
+        let mut sw = Stopwatch::default();
+        let out = crate::color::trace_color(&img, &cfg, Background::None, &mut sw);
+        assert!(!out.layers.is_empty());
+    }
+    #[test]
+    fn supersampled_top_ink_flood_fill() {
+        // Test the TopInkOverlay flood fill logic with thin lines
+        let (w, h) = (32usize, 32usize);
+        let mut px = vec![255_u8; w * h * 4];
+        // Draw thin horizontal lines (ink)
+        for y in [8, 16, 24] {
+            for x in 4..28 {
+                let i = (y * w + x) * 4;
+                px[i] = 20;
+                px[i + 1] = 20;
+                px[i + 2] = 20;
+                px[i + 3] = 255;
+            }
+        }
+        // Fill background
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                if px[i + 3] == 255 && px[i] == 255 {
+                    px[i] = 200;
+                    px[i + 1] = 200;
+                    px[i + 2] = 200;
+                }
+            }
+        }
+        let img = vtracer::ColorImage {
+            width: w,
+            height: h,
+            pixels: px,
+        };
+        let cfg = ColorSettings {
+            supersample: 2,
+            linework: LineworkPolicy::TopInkOverlay,
+            ..ColorSettings::default()
+        };
+        let mut sw = Stopwatch::default();
+        let out = crate::color::trace_color(&img, &cfg, Background::None, &mut sw);
+        assert!(!out.layers.is_empty());
     }
 }
 

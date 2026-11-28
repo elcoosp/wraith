@@ -38,8 +38,7 @@ pub use error::{Result, WraithError};
 pub use pipeline::{Output, convert};
 pub use settings::{
     Background, ColorSettings, Colors, ContentPreset, DenoiseSettings, Engine, Gradients,
-    LegacyColorSettings, LineworkPolicy,
-    LegacyHierarchy, Minify, Mode, Quality, Settings,
+    LegacyColorSettings, LegacyHierarchy, LineworkPolicy, Minify, Mode, Quality, Settings,
 };
 pub use stats::{ConvertStats, Stage, Stopwatch};
 
