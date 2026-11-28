@@ -85,61 +85,67 @@ pub(crate) struct RankField {
 
 /// Spatially constrained two-colour decomposition of an edge pixel.
 fn local_mixture(
-    i: usize,
+    pixel_idx: usize,
     lab: &[u16],
     reg_rgb: &[Option<V3>],
     pixels: &[u8],
-    w: usize,
-    h: usize,
+    width: usize,
+    height: usize,
 ) -> Option<(usize, usize, f32)> {
     let none = u16::MAX;
-    let (x, y) = (i % w, i / w);
+    let (px_x, px_y) = (pixel_idx % width, pixel_idx / width);
     let mut votes: [(u16, u8); 6] = [(none, 0); 6];
-    let mut nv = 0_usize;
-    for yy in y.saturating_sub(2)..(y + 3).min(h) {
-        for xx in x.saturating_sub(2)..(x + 3).min(w) {
-            let l = lab[yy * w + xx];
-            if l == none {
+    let mut vote_count = 0_usize;
+    for yy in px_y.saturating_sub(2)..(px_y + 3).min(height) {
+        for xx in px_x.saturating_sub(2)..(px_x + 3).min(width) {
+            let label = lab[yy * width + xx];
+            if label == none {
                 continue;
             }
-            if let Some(v) = votes[..nv].iter_mut().find(|v| v.0 == l) {
+            if let Some(v) = votes[..vote_count].iter_mut().find(|v| v.0 == label) {
                 v.1 = v.1.saturating_add(1);
-            } else if nv < votes.len() {
-                votes[nv] = (l, 1);
-                nv += 1;
+            } else if vote_count < votes.len() {
+                votes[vote_count] = (label, 1);
+                vote_count += 1;
             }
         }
     }
-    let own = lab[i];
+    let own_label = lab[pixel_idx];
     let mut cands: [u16; 6] = [none; 6];
-    let mut nc = 0;
-    for &(l, c) in &votes[..nv] {
-        if c >= 2 || l == own {
-            cands[nc] = l;
-            nc += 1;
+    let mut cand_count = 0;
+    for &(label, count) in &votes[..vote_count] {
+        if count >= 2 || label == own_label {
+            cands[cand_count] = label;
+            cand_count += 1;
         }
     }
-    if nc == 1 {
-        return Some((own as usize, own as usize, 0.0));
+    if cand_count == 1 {
+        let idx = usize::try_from(own_label).expect("label fits in usize");
+        return Some((idx, idx, 0.0));
     }
-    let p = [
-        f32::from(pixels[i * 4]),
-        f32::from(pixels[i * 4 + 1]),
-        f32::from(pixels[i * 4 + 2]),
+    let pixel_color = [
+        f32::from(pixels[pixel_idx * 4]),
+        f32::from(pixels[pixel_idx * 4 + 1]),
+        f32::from(pixels[pixel_idx * 4 + 2]),
     ];
     let mut best: Option<(f32, usize, usize, f32)> = None;
-    for a in 0..nc {
-        let ca = reg_rgb[cands[a] as usize]?;
-        for b in a + 1..nc {
-            let cb = reg_rgb[cands[b] as usize]?;
-            let (d, t) = crate::color::model::seg_fit(p, ca, cb);
-            if best.is_none_or(|bst| d < bst.0) {
-                best = Some((d, cands[a] as usize, cands[b] as usize, t));
+    for a_idx in 0..cand_count {
+        let ca = reg_rgb[usize::try_from(cands[a_idx]).expect("cand fits in usize")]?;
+        for b_idx in a_idx + 1..cand_count {
+            let cb = reg_rgb[usize::try_from(cands[b_idx]).expect("cand fits in usize")]?;
+            let (dist, t_val) = crate::color::model::seg_fit(pixel_color, ca, cb);
+            if best.is_none_or(|bst| dist < bst.0) {
+                best = Some((
+                    dist,
+                    usize::try_from(cands[a_idx]).expect("cand fits in usize"),
+                    usize::try_from(cands[b_idx]).expect("cand fits in usize"),
+                    t_val,
+                ));
             }
         }
     }
-    let (d, a, b, t) = best?;
-    (d < 28.0 * 28.0).then_some((a, b, t))
+    let (dist, a_idx, b_idx, t_val) = best?;
+    (dist < 28.0 * 28.0).then_some((a_idx, b_idx, t_val))
 }
 
 /// Debug hook for the out-of-tree `diag` driver (enabled by the `metrics`

@@ -92,21 +92,21 @@ pub fn area(r: &[P]) -> f64 {
     s * 0.5
 }
 
-/// Intersection of the lines through `a–b` and `c–d`, if any.
+/// Intersection of the lines through `p1–p2` and `p3–p4`, if any.
 #[must_use]
-pub fn line_isect(a: P, b: P, c: P, d: P) -> Option<P> {
-    let (r, s) = (sub(b, a), sub(d, c));
-    let den = r[0] * s[1] - r[1] * s[0];
+pub fn line_isect(p1: P, p2: P, p3: P, p4: P) -> Option<P> {
+    let (r_vec, s_vec) = (sub(p2, p1), sub(p4, p3));
+    let den = r_vec[0] * s_vec[1] - r_vec[1] * s_vec[0];
     if den.abs() < 1e-9 {
         return None;
     }
-    let t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den;
-    Some(add(a, mul(r, t)))
+    let t_val = ((p3[0] - p1[0]) * s_vec[1] - (p3[1] - p1[1]) * s_vec[0]) / den;
+    Some(add(p1, mul(r_vec, t_val)))
 }
 
-/// Turn angle (radians) at `b` between segments `a–b` and `b–c`.
-fn turn(a: P, b: P, c: P) -> f64 {
-    let (u, v) = (unit(sub(b, a)), unit(sub(c, b)));
+/// Turn angle (radians) at `center` between segments `p1–center` and `center–p2`.
+fn turn_angle(p1: P, center: P, p2: P) -> f64 {
+    let (u, v) = (unit(sub(center, p1)), unit(sub(p2, center)));
     dot(u, v).clamp(-1.0, 1.0).acos()
 }
 
@@ -244,8 +244,8 @@ pub fn find_corners(dense: &[P], corner_rad: f64) -> (Vec<P>, Vec<bool>) {
         }
         let start = usize::from(skip_first[j]);
         let is_corner = !used[j] && {
-            let (a, b, c) = (v[(j + m - 1) % m], v[j], v[(j + 1) % m]);
-            len(sub(b, a)) >= 3.8 && len(sub(c, b)) >= 3.8 && turn(a, b, c) >= flag_rad
+            let (prev, curr, next) = (v[(j + m - 1) % m], v[j], v[(j + 1) % m]);
+            len(sub(curr, prev)) >= 3.8 && len(sub(next, curr)) >= 3.8 && turn_angle(prev, curr, next) >= flag_rad
         };
         for (k, p) in chunk.iter().enumerate().skip(start) {
             out.push(*p);
