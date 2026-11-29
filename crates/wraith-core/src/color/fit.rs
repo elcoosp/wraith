@@ -158,75 +158,75 @@ fn rdp_ring(pts: &[P], eps: f64) -> Vec<usize> {
 pub fn find_corners(dense: &[P], corner_rad: f64) -> (Vec<P>, Vec<bool>) {
     let chamfer_rad = corner_rad.max(0.05);
     let flag_rad = chamfer_rad + 0.1;
-    let n = dense.len();
+    let dense_len = dense.len();
     let idx = rdp_ring(dense, 0.2);
-    let m = idx.len();
-    if m < 4 {
-        return (dense.to_vec(), vec![false; n]);
+    let idx_len = idx.len();
+    if idx_len < 4 {
+        return (dense.to_vec(), vec![false; dense_len]);
     }
-    let v: Vec<P> = idx.iter().map(|&i| dense[i]).collect();
-    let l = |a: usize, b: usize| len(sub(v[a % m], v[b % m]));
-    // Chamfer detection: chain verts j..j+e (each < 2 px, total < 4.5 px)
+    let verts: Vec<P> = idx.iter().map(|&i| dense[i]).collect();
+    let edge_len = |a: usize, b: usize| len(sub(verts[a % idx_len], verts[b % idx_len]));
+    // Chamfer detection: chain verts j..j+chain_ext (each < 2 px, total < 4.5 px)
     // followed by a long segment (≥ 3 px), with a large total turn.
-    let mut chamfer: Vec<Option<(P, usize)>> = vec![None; m]; // (corner, chain length in verts)
-    let mut used = vec![false; m];
-    for j in 0..m {
+    let mut chamfer: Vec<Option<(P, usize)>> = vec![None; idx_len]; // (corner, chain length in verts)
+    let mut used = vec![false; idx_len];
+    for j in 0..idx_len {
         if used[j] {
             continue;
         }
-        let pj = (j + m - 1) % m;
-        if used[pj] || l(pj, j) < 3.0 {
+        let pj = (j + idx_len - 1) % idx_len;
+        if used[pj] || edge_len(pj, j) < 3.0 {
             continue;
         }
-        for e in 1..=3_usize {
-            let k = (j + e) % m;
-            if (0..e).any(|q| l(j + q, j + q + 1) >= 2.0) {
+        for chain_ext in 1..=3_usize {
+            let next_idx = (j + chain_ext) % idx_len;
+            if (0..chain_ext).any(|q| edge_len(j + q, j + q + 1) >= 2.0) {
                 break;
             }
-            if (0..e).map(|q| l(j + q, j + q + 1)).sum::<f64>() > 4.5 {
+            if (0..chain_ext).map(|q| edge_len(j + q, j + q + 1)).sum::<f64>() > 4.5 {
                 break;
             }
-            if (0..=e).any(|q| used[(j + q) % m]) {
+            if (0..=chain_ext).any(|q| used[(j + q) % idx_len]) {
                 break;
             }
-            if l(k, k + 1) < 3.0 {
+            if edge_len(next_idx, next_idx + 1) < 3.0 {
                 continue;
             }
-            let (a, b, c, d) = (v[pj], v[j], v[k], v[(k + 1) % m]);
-            let ang = dot(unit(sub(b, a)), unit(sub(d, c)))
+            let (prev_prev, prev, curr, next) = (verts[pj], verts[j], verts[next_idx], verts[(next_idx + 1) % idx_len]);
+            let ang = dot(unit(sub(prev, prev_prev)), unit(sub(next, curr)))
                 .clamp(-1.0, 1.0)
                 .acos();
             if ang < chamfer_rad {
                 continue;
             }
-            if let Some(x) = line_isect(a, b, c, d) {
-                let mid = mul(add(b, c), 0.5);
+            if let Some(x) = line_isect(prev_prev, prev, curr, next) {
+                let mid = mul(add(prev, curr), 0.5);
                 if len(sub(x, mid)) < 2.5 {
-                    chamfer[j] = Some((x, e + 1));
-                    for q in 0..=e {
-                        used[(j + q) % m] = true;
+                    chamfer[j] = Some((x, chain_ext + 1));
+                    for q in 0..=chain_ext {
+                        used[(j + q) % idx_len] = true;
                     }
                     break;
                 }
             }
         }
     }
-    let mut skip_first = vec![false; m];
-    let mut skip_chunk = vec![false; m];
-    for j in 0..m {
+    let mut skip_first = vec![false; idx_len];
+    let mut skip_chunk = vec![false; idx_len];
+    for j in 0..idx_len {
         if let Some((_, nv)) = chamfer[j] {
             // chunks j..j+nv-2 are dropped; the first point of chunk j+nv-1 too
             for q in 0..nv - 1 {
-                skip_chunk[(j + q) % m] = true;
+                skip_chunk[(j + q) % idx_len] = true;
             }
-            skip_first[(j + nv - 1) % m] = true;
+            skip_first[(j + nv - 1) % idx_len] = true;
         }
     }
-    let mut out = Vec::with_capacity(n);
-    let mut cor = Vec::with_capacity(n);
-    for j in 0..m {
-        let (s0, e0) = (idx[j], idx[(j + 1) % m]);
-        let chunk: Vec<P> = if j + 1 < m {
+    let mut out = Vec::with_capacity(dense_len);
+    let mut cor = Vec::with_capacity(dense_len);
+    for j in 0..idx_len {
+        let (s0, e0) = (idx[j], idx[(j + 1) % idx_len]);
+        let chunk: Vec<P> = if j + 1 < idx_len {
             dense[s0..e0].to_vec()
         } else {
             dense[s0..]
@@ -244,7 +244,7 @@ pub fn find_corners(dense: &[P], corner_rad: f64) -> (Vec<P>, Vec<bool>) {
         }
         let start = usize::from(skip_first[j]);
         let is_corner = !used[j] && {
-            let (prev, curr, next) = (v[(j + m - 1) % m], v[j], v[(j + 1) % m]);
+            let (prev, curr, next) = (verts[(j + idx_len - 1) % idx_len], verts[j], verts[(j + 1) % idx_len]);
             len(sub(curr, prev)) >= 3.8
                 && len(sub(next, curr)) >= 3.8
                 && turn_angle(prev, curr, next) >= flag_rad
@@ -259,31 +259,31 @@ pub fn find_corners(dense: &[P], corner_rad: f64) -> (Vec<P>, Vec<bool>) {
 
 /// Binomial smoothing of the dense ring; corners stay pinned.
 pub(crate) fn smooth_ring(r: &mut [P], cor: &[bool], iters: usize) {
-    let n = r.len();
-    if n < 5 {
+    let ring_len = r.len();
+    if ring_len < 5 {
         return;
     }
     for _ in 0..iters {
         let old = r.to_vec();
-        for i in 0..n {
+        for i in 0..ring_len {
             if cor[i] {
                 continue;
             }
-            let d1 = cor[(i + n - 1) % n] || cor[(i + 1) % n];
-            let d2 = cor[(i + n - 2) % n] || cor[(i + 2) % n];
-            let w = if d1 {
+            let d1 = cor[(i + ring_len - 1) % ring_len] || cor[(i + 1) % ring_len];
+            let d2 = cor[(i + ring_len - 2) % ring_len] || cor[(i + 2) % ring_len];
+            let weight = if d1 {
                 0.25
             } else if d2 {
                 0.5
             } else {
                 1.0
             };
-            let (a, b) = (old[(i + n - 1) % n], old[(i + 1) % n]);
-            let avg_x = (a[0] + 2.0 * old[i][0] + b[0]) * 0.25;
-            let avg_y = (a[1] + 2.0 * old[i][1] + b[1]) * 0.25;
+            let (prev, next) = (old[(i + ring_len - 1) % ring_len], old[(i + 1) % ring_len]);
+            let avg_x = (prev[0] + 2.0 * old[i][0] + next[0]) * 0.25;
+            let avg_y = (prev[1] + 2.0 * old[i][1] + next[1]) * 0.25;
             r[i] = [
-                old[i][0] + w * (avg_x - old[i][0]),
-                old[i][1] + w * (avg_y - old[i][1]),
+                old[i][0] + weight * (avg_x - old[i][0]),
+                old[i][1] + weight * (avg_y - old[i][1]),
             ];
         }
     }
@@ -303,22 +303,22 @@ fn bez(c: &Cubic, t: f64) -> P {
 }
 
 fn bez1(c: &Cubic, t: f64) -> P {
-    let u = 1.0 - t;
-    let d = [sub(c[1], c[0]), sub(c[2], c[1]), sub(c[3], c[2])];
-    let (a, b, cc) = (3.0 * u * u, 6.0 * u * t, 3.0 * t * t);
+    let one_minus_t = 1.0 - t;
+    let derivs = [sub(c[1], c[0]), sub(c[2], c[1]), sub(c[3], c[2])];
+    let (coeff_a, coeff_b, coeff_c) = (3.0 * one_minus_t * one_minus_t, 6.0 * one_minus_t * t, 3.0 * t * t);
     [
-        a * d[0][0] + b * d[1][0] + cc * d[2][0],
-        a * d[0][1] + b * d[1][1] + cc * d[2][1],
+        coeff_a * derivs[0][0] + coeff_b * derivs[1][0] + coeff_c * derivs[2][0],
+        coeff_a * derivs[0][1] + coeff_b * derivs[1][1] + coeff_c * derivs[2][1],
     ]
 }
 
 fn bez2(c: &Cubic, t: f64) -> P {
-    let u = 1.0 - t;
-    let d = [sub(c[1], c[0]), sub(c[2], c[1]), sub(c[3], c[2])];
-    let e = [sub(d[1], d[0]), sub(d[2], d[1])];
+    let one_minus_t = 1.0 - t;
+    let derivs = [sub(c[1], c[0]), sub(c[2], c[1]), sub(c[3], c[2])];
+    let second_derivs = [sub(derivs[1], derivs[0]), sub(derivs[2], derivs[1])];
     [
-        6.0 * (u * e[0][0] + t * e[1][0]),
-        6.0 * (u * e[0][1] + t * e[1][1]),
+        6.0 * (one_minus_t * second_derivs[0][0] + t * second_derivs[1][0]),
+        6.0 * (one_minus_t * second_derivs[0][1] + t * second_derivs[1][1]),
     ]
 }
 
@@ -334,20 +334,20 @@ fn chord_param(d: &[P]) -> Vec<f64> {
     u
 }
 
-fn gen_bezier(d: &[P], u: &[f64], t1: P, t2: P) -> Cubic {
-    let n = d.len();
-    let (p0, p3) = (d[0], d[n - 1]);
+fn gen_bezier(data: &[P], params: &[f64], tangent1: P, tangent2: P) -> Cubic {
+    let num_points = data.len();
+    let (p0, p3) = (data[0], data[num_points - 1]);
     let (mut c00, mut c01, mut c11, mut x0, mut x1) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for i in 0..n {
-        let t = u[i];
+    for i in 0..num_points {
+        let t = params[i];
         let s = 1.0 - t;
         let (b0, b1, b2, b3) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t);
-        let a1 = mul(t1, b1);
-        let a2 = mul(t2, b2);
+        let a1 = mul(tangent1, b1);
+        let a2 = mul(tangent2, b2);
         c00 += dot(a1, a1);
         c01 += dot(a1, a2);
         c11 += dot(a2, a2);
-        let tmp = sub(d[i], add(mul(p0, b0 + b1), mul(p3, b2 + b3)));
+        let tmp = sub(data[i], add(mul(p0, b0 + b1), mul(p3, b2 + b3)));
         x0 += dot(a1, tmp);
         x1 += dot(a2, tmp);
     }
@@ -366,19 +366,20 @@ fn gen_bezier(d: &[P], u: &[f64], t1: P, t2: P) -> Cubic {
         al = seg / 3.0;
         ar = seg / 3.0;
     }
-    [p0, add(p0, mul(t1, al)), add(p3, mul(t2, ar)), p3]
+    [p0, add(p0, mul(tangent1, al)), add(p3, mul(tangent2, ar)), p3]
 }
 
-fn max_err(d: &[P], c: &Cubic, u: &[f64]) -> (f64, usize) {
-    let (mut m, mut mi) = (0.0, d.len() / 2);
-    for i in 1..d.len() - 1 {
-        let e = dot(sub(bez(c, u[i]), d[i]), sub(bez(c, u[i]), d[i]));
-        if e > m {
-            m = e;
-            mi = i;
+fn max_err(data: &[P], cubic: &Cubic, params: &[f64]) -> (f64, usize) {
+    let (mut max_err_val, mut max_err_idx) = (0.0, data.len() / 2);
+    for i in 1..data.len() - 1 {
+        let diff = sub(bez(cubic, params[i]), data[i]);
+        let e = dot(diff, diff);
+        if e > max_err_val {
+            max_err_val = e;
+            max_err_idx = i;
         }
     }
-    (m, mi)
+    (max_err_val, max_err_idx)
 }
 
 fn reparam(d: &[P], u: &[f64], c: &Cubic) -> Vec<f64> {
@@ -401,116 +402,122 @@ fn reparam(d: &[P], u: &[f64], c: &Cubic) -> Vec<f64> {
 /// Schneider fit of one open piece, splitting recursively until the max
 /// squared error is within `e2` (the error bound is the whole point: the
 /// smoothness/fidelity trade-off is a *guarantee*, not a heuristic).
-fn fit_cubic(d: &[P], t1: P, t2: P, e2: f64, out: &mut Vec<Cubic>) {
-    let n = d.len();
-    if n < 2 {
+fn fit_cubic(data: &[P], tangent1: P, tangent2: P, error_bound: f64, out: &mut Vec<Cubic>) {
+    let num_points = data.len();
+    if num_points < 2 {
         return;
     }
-    if n == 2 {
-        let dist = len(sub(d[1], d[0])) / 3.0;
+    if num_points == 2 {
+        let dist = len(sub(data[1], data[0])) / 3.0;
         out.push([
-            d[0],
-            add(d[0], mul(t1, dist)),
-            add(d[1], mul(t2, dist)),
-            d[1],
+            data[0],
+            add(data[0], mul(tangent1, dist)),
+            add(data[1], mul(tangent2, dist)),
+            data[1],
         ]);
         return;
     }
-    let mut u = chord_param(d);
-    let mut c = gen_bezier(d, &u, t1, t2);
-    let (mut me, mut split) = max_err(d, &c, &u);
-    if me < e2 {
-        out.push(c);
+    let mut params = chord_param(data);
+    let mut cubic = gen_bezier(data, &params, tangent1, tangent2);
+    let (mut max_err_val, mut split_idx) = max_err(data, &cubic, &params);
+    if max_err_val < error_bound {
+        out.push(cubic);
         return;
     }
-    if me < e2 * 16.0 {
+    if max_err_val < error_bound * 16.0 {
         for _ in 0..5 {
-            u = reparam(d, &u, &c);
-            c = gen_bezier(d, &u, t1, t2);
-            let r = max_err(d, &c, &u);
-            me = r.0;
-            split = r.1;
-            if me < e2 {
-                out.push(c);
+            params = reparam(data, &params, &cubic);
+            cubic = gen_bezier(data, &params, tangent1, tangent2);
+            let r = max_err(data, &cubic, &params);
+            max_err_val = r.0;
+            split_idx = r.1;
+            if max_err_val < error_bound {
+                out.push(cubic);
                 return;
             }
         }
     }
-    let split = split.clamp(1, n - 2);
-    let ct = unit(sub(d[split - 1], d[split + 1]));
-    fit_cubic(&d[..=split], t1, ct, e2, out);
-    fit_cubic(&d[split..], mul(ct, -1.0), t2, e2, out);
+    let split_idx = split_idx.clamp(1, num_points - 2);
+    let center_tangent = unit(sub(data[split_idx - 1], data[split_idx + 1]));
+    fit_cubic(&data[..=split_idx], tangent1, center_tangent, error_bound, out);
+    fit_cubic(&data[split_idx..], mul(center_tangent, -1.0), tangent2, error_bound, out);
 }
 
 /// Point `dist` pixels away from `ring[i]` along `dir` (±1), wrapping.
 fn arc_pt(ring: &[P], i: usize, dir: isize, dist: f64) -> P {
-    let n = ring.len() as isize;
+    let n = isize::try_from(ring.len()).expect("ring length fits in isize");
     let mut acc = 0.0;
-    let mut j = i as isize;
+    let mut j = isize::try_from(i).expect("index fits in isize");
     for _ in 0..n {
         let nj = (j + dir).rem_euclid(n);
-        acc += len(sub(ring[nj as usize], ring[j as usize]));
+        acc += len(sub(ring[usize::try_from(nj).expect("nj fits in usize")], ring[usize::try_from(j).expect("j fits in usize")]));
         j = nj;
         if acc >= dist {
             break;
         }
     }
-    ring[j as usize]
+    ring[usize::try_from(j).expect("j fits in usize")]
 }
 
 /// Total-least-squares line through `pts`: (centroid, unit direction, max
 /// deviation).
+///
+/// # Panics
+///
+/// Panics if `pts.len()` exceeds `u32::MAX`.
 #[must_use]
 pub fn tls_line(pts: &[P]) -> (P, P, f64) {
-    let n = pts.len() as f64;
-    let c = [
-        pts.iter().map(|p| p[0]).sum::<f64>() / n,
-        pts.iter().map(|p| p[1]).sum::<f64>() / n,
+    // Number of points fits in u32, so cast via u32 to f64 is exact
+    let num_pts = f64::from(u32::try_from(pts.len()).expect("pts.len() fits in u32"));
+    let centroid = [
+        pts.iter().map(|p| p[0]).sum::<f64>() / num_pts,
+        pts.iter().map(|p| p[1]).sum::<f64>() / num_pts,
     ];
-    let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
+    let (mut sum_sq_x, mut sum_xy, mut sum_sq_y) = (0.0, 0.0, 0.0);
     for p in pts {
-        let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
-        sxx += dx * dx;
-        sxy += dx * dy;
-        syy += dy * dy;
+        let (dx, dy) = (p[0] - centroid[0], p[1] - centroid[1]);
+        sum_sq_x += dx * dx;
+        sum_xy += dx * dy;
+        sum_sq_y += dy * dy;
     }
-    let th = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-    let d = [th.cos(), th.sin()];
-    let dev = pts
+    let theta = 0.5 * (2.0 * sum_xy).atan2(sum_sq_x - sum_sq_y);
+    let direction = [theta.cos(), theta.sin()];
+    let max_dev = pts
         .iter()
         .map(|p| {
-            let v = sub(*p, c);
-            (v[0] * d[1] - v[1] * d[0]).abs()
+            let v = sub(*p, centroid);
+            (v[0] * direction[1] - v[1] * direction[0]).abs()
         })
         .fold(0.0, f64::max);
-    (c, d, dev)
+    (centroid, direction, max_dev)
 }
 
 /// Least-squares sagitta of `pts` about their TLS line: fits the signed
 /// residual `r(s) = α·s² + β·s + γ` against arc position `s` and returns
 /// `|α|·L²/4`, the bow a circular arc of that run would have. Straight but
 /// noisy edges have α≈0; arcs have a bow that grows with run length.
-fn bow(pts: &[P], c: P, d: P) -> f64 {
-    let [dx, dy] = d;
-    let nrm = [-dy, dx];
-    let m = pts.len() as f64;
-    let (mut s1, mut s2, mut s3, mut s4) = (0.0, 0.0, 0.0, 0.0);
-    let (mut r0, mut r1, mut r2) = (0.0, 0.0, 0.0);
+fn bow(pts: &[P], centroid: P, direction: P) -> f64 {
+    let [dir_x, dir_y] = direction;
+    let normal = [-dir_y, dir_x];
+    // Number of points fits in u32, so cast via u32 to f64 is exact
+    let num_pts = f64::from(u32::try_from(pts.len()).expect("pts.len() fits in u32"));
+    let (mut sum_s, mut sum_s_sq, mut sum_s_cb, mut sum_s_4th) = (0.0, 0.0, 0.0, 0.0);
+    let (mut sum_r, mut sum_r_s, mut sum_r_s2) = (0.0, 0.0, 0.0);
     let (mut lo, mut hi) = (f64::MAX, f64::MIN);
     for p in pts {
-        let v = sub(*p, c);
-        let (s, r) = (dot(v, d), dot(v, nrm));
+        let v = sub(*p, centroid);
+        let (s, r) = (dot(v, direction), dot(v, normal));
         lo = lo.min(s);
         hi = hi.max(s);
-        s1 += s;
-        s2 += s * s;
-        s3 += s * s * s;
-        s4 += s * s * s * s;
-        r0 += r;
-        r1 += r * s;
-        r2 += r * s * s;
+        sum_s += s;
+        sum_s_sq += s * s;
+        sum_s_cb += s * s * s;
+        sum_s_4th += s * s * s * s;
+        sum_r += r;
+        sum_r_s += r * s;
+        sum_r_s2 += r * s * s;
     }
-    let a = [[m, s1, s2], [s1, s2, s3], [s2, s3, s4]];
+    let a = [[num_pts, sum_s, sum_s_sq], [sum_s, sum_s_sq, sum_s_cb], [sum_s_sq, sum_s_cb, sum_s_4th]];
     let det3 = |mat: [[f64; 3]; 3]| {
         let [[m00, m01, m02], [m10, m11, m12], [m20, m21, m22]] = mat;
         m00 * (m11 * m22 - m12 * m21) - m01 * (m10 * m22 - m12 * m20)
@@ -520,67 +527,67 @@ fn bow(pts: &[P], c: P, d: P) -> f64 {
     if dd.abs() < 1e-12 {
         return 0.0;
     }
-    let ma = [[m, s1, r0], [s1, s2, r1], [s2, s3, r2]];
+    let ma = [[num_pts, sum_s, sum_r], [sum_s, sum_s_sq, sum_r_s], [sum_s_sq, sum_s_cb, sum_r_s2]];
     let alpha = det3(ma) / dd;
-    let l = hi - lo;
-    alpha.abs() * l * l / 4.0
+    let length = hi - lo;
+    alpha.abs() * length * length / 4.0
 }
 
 /// Detects maximal straight runs of a ring and pins their end points as
 /// cuts, so [`fit_ring`] snaps each run to its TLS line and rebuilds the
 /// corners between runs as exact line intersections.
 pub(crate) fn snap_straight_runs(ring: &[P], cor: &mut [bool], line_tol: f64) -> Vec<bool> {
-    let n = ring.len();
-    let mut run_start = vec![false; n];
     const MIN_LEN: f64 = 8.5;
-    if n < 12 {
+    let ring_len = ring.len();
+    let mut run_start = vec![false; ring_len];
+    if ring_len < 12 {
         return run_start;
     }
-    let ok = |a: usize, len_pts: usize| -> bool {
-        let pts: Vec<P> = (0..=len_pts).map(|k| ring[(a + k) % n]).collect();
-        let (c, d, dev) = tls_line(&pts);
-        dev < line_tol && bow(&pts, c, d) < 0.45 * line_tol
+    let ok = |start_idx: usize, len_pts: usize| -> bool {
+        let pts: Vec<P> = (0..=len_pts).map(|k| ring[(start_idx + k) % ring_len]).collect();
+        let (centroid, direction, dev) = tls_line(&pts);
+        dev < line_tol && bow(&pts, centroid, direction) < 0.45 * line_tol
     };
-    let arc_len = |a: usize, len_pts: usize| -> f64 {
+    let arc_len = |start_idx: usize, len_pts: usize| -> f64 {
         (0..len_pts)
-            .map(|k| len(sub(ring[(a + k + 1) % n], ring[(a + k) % n])))
+            .map(|k| len(sub(ring[(start_idx + k + 1) % ring_len], ring[(start_idx + k) % ring_len])))
             .sum()
     };
     let start = cor.iter().position(|&c| c).unwrap_or(0);
     let mut off = 0_usize;
-    while off + 3 < n {
-        let a = (start + off) % n;
-        let max_len = (n - 1 - off).min(n - 2);
+    while off + 3 < ring_len {
+        let start_idx = (start + off) % ring_len;
+        let max_len = (ring_len - 1 - off).min(ring_len - 2);
         let mut limit = max_len;
         for k in 1..=max_len {
-            if cor[(a + k) % n] {
+            if cor[(start_idx + k) % ring_len] {
                 limit = k;
                 break;
             }
         }
-        if limit < 3 || !ok(a, 3) {
+        if limit < 3 || !ok(start_idx, 3) {
             off += 1;
             continue;
         }
         let (mut good, mut step) = (3_usize, 4_usize);
-        while good + step <= limit && ok(a, good + step) {
+        while good + step <= limit && ok(start_idx, good + step) {
             good += step;
             step *= 2;
         }
         let (mut lo, mut hi) = (good, (good + step).min(limit + 1));
         while hi - lo > 1 {
-            let mid = (lo + hi) / 2;
-            if ok(a, mid) {
+            let mid = usize::midpoint(lo, hi);
+            if ok(start_idx, mid) {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
         let good = lo;
-        if arc_len(a, good) >= MIN_LEN {
-            cor[a] = true;
-            cor[(a + good) % n] = true;
-            run_start[a] = true;
+        if arc_len(start_idx, good) >= MIN_LEN {
+            cor[start_idx] = true;
+            cor[(start_idx + good) % ring_len] = true;
+            run_start[start_idx] = true;
             off += good;
         } else {
             off += (good / 2).max(1);
@@ -718,11 +725,11 @@ pub(crate) fn fit_rings_parallel(
             } else {
                 corner_rad
             };
-            let (mut ring2, mut cor) = find_corners(&pre, eff_corner);
+            let (mut processed_ring, mut corners) = find_corners(&pre, eff_corner);
             let line_tol = (3.0 * tol).clamp(0.6, 1.2);
-            smooth_ring(&mut ring2, &cor, smooth);
-            let run_start = snap_straight_runs(&ring2, &mut cor, line_tol);
-            fit_ring_ex(&ring2, &cor, tol, &run_start, line_tol)
+            smooth_ring(&mut processed_ring, &corners, smooth);
+            let run_start = snap_straight_runs(&processed_ring, &mut corners, line_tol);
+            fit_ring_ex(&processed_ring, &corners, tol, &run_start, line_tol)
         })
         .collect()
 }

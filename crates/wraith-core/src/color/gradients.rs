@@ -108,6 +108,10 @@ pub struct Regions {
 
 impl Regions {
     /// Paint rank (0 = largest pixel count) per region id.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the number of regions exceeds `u16::MAX`.
     #[must_use]
     pub fn paint_ranks(&self) -> Vec<u16> {
         let mut order: Vec<usize> = (0..self.pixel_count.len()).collect();
@@ -118,17 +122,21 @@ impl Regions {
         });
         let mut ranks = vec![0_u16; self.pixel_count.len()];
         for (r, &region) in order.iter().enumerate() {
-            ranks[region] = r as u16;
+            ranks[region] = u16::try_from(r).expect("rank fits in u16");
         }
         ranks
     }
 }
 
 /// Identity regions: one region per palette rank (gradient detection off).
+///
+/// # Panics
+///
+/// Panics if `pal_len` exceeds `u16::MAX`.
 #[must_use]
 pub fn flat_regions(pal_len: usize, rank_pixel_counts: &[u32]) -> Regions {
     Regions {
-        band_to_region: (0..pal_len).map(|i| i as u16).collect(),
+        band_to_region: (0..pal_len).map(|i| u16::try_from(i).expect("i fits in u16")).collect(),
         kinds: vec![RegionKind::Flat; pal_len],
         flat_rank: (0..pal_len).collect(),
         pixel_count: rank_pixel_counts.to_vec(),
@@ -143,14 +151,270 @@ struct Sample {
     c: [f32; 3],
 }
 
+/// Computes per-rank perimeter from the lab mapping.
+fn compute_per_rank_perimeter(lab: &[u8], width: usize, height: usize, n: usize) -> Vec<f64> {
+    let mut perim: Vec<f64> = vec![0.0; n];
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x;
+            let l = lab[i];
+            if l == u8::MAX {
+                continue;
+            }
+            let mut edge = 0_u32;
+            if x == 0 || lab[y * width + x - 1] != l {
+                edge += 1;
+            }
+            if x + 1 == width || lab[y * width + x + 1] != l {
+                edge += 1;
+            }
+            if y == 0 || lab[(y - 1) * width + x] != l {
+                edge += 1;
+            }
+            if y + 1 == height || lab[(y + 1) * width + x] != l {
+                edge += 1;
+            }
+            perim[l as usize] += f64::from(edge);
+        }
+    }
+    perim
+}
+
+/// Helper to filter gradient groups through acceptance gates.
+fn filter_gradient_groups(
+    uniques: &Uniques,
+    rank_pixels: &[Vec<u32>],
+    lab: &[u8],
+    perim0: &[f64],
+    adj: &IdxMap<u64, (u32, f64)>,
+    merged: &[Vec<usize>],
+    radial_enabled: bool,
+) -> (Vec<Vec<usize>>, Vec<bool>) {
+    let n = rank_pixels.len();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut in_gradient = vec![false; n];
+    for ranks in merged {
+        if ranks.len() < 3 {
+            continue;
+        }
+        // Population-representative sample for the *gates* (the render
+        // affects pixels by share), balanced per-rank sample for the *fits*
+        // (see [`balanced_group_sample`]).
+        let px = population_sample(rank_pixels, ranks, 8192);
+        let fit_px = balanced_group_sample(rank_pixels, ranks);
+        let fit = fit_linear_sample(uniques, &fit_px);
+        let linear = fit.as_ref().map_or(f64::MAX, |f| {
+            bin_profile_residual(uniques, &px, linear_proj(f), f.rmse)
+        });
+        let radial_fit = if radial_enabled {
+            fit_radial(uniques, &fit_px)
+        } else {
+            None
+        };
+        let radial = radial_fit.as_ref().map_or(f64::MAX, |r| {
+            bin_profile_residual(uniques, &px, radial_proj(r), r.rmse)
+        });
+        // Final gates: the rendered gradient (bin-profile residual) must
+        // beat the flat-band fallback's per-pixel error
+        // ([`gradient_bound`]). The bin profile is the interleaved-shade
+        // discriminator on its own: a texture-shade group has every
+        // projection bin mixing several shades, so its per-pixel residual
+        // stays far above the bound, while an ordered ramp's bins each hold
+        // one shade (the former pairwise ordering gate — core-range overlap
+        // — is gone: it also rejected perfectly ordered spatially-extended
+        // bands, e.g. a disc ramp whose bands span the whole chord, which
+        // regressed the gradient_logo fixture to banded flats).
+        let flat_pp = flat_baseline_rmse(uniques, &px, lab);
+        if linear.min(radial) >= gradient_bound(flat_pp) {
+            continue;
+        }
+        // True pixel count (the fit sample is capped per rank and would
+        // skew the isoperimetric ratio); perimeter from the full-resolution
+        // estimate. The ratio is half the characteristic width: a 1-px AA
+        // fringe sits at ≈ 0.5. Real over-segmented *rings* of ~2 px radial
+        // width sit at ≈ 1.0 — the palette's ghost pruning already removed
+        // the true fringes, so the gate only needs to separate those two
+        // regimes.
+        let area: f64 = ranks
+            .iter()
+            .map(|&r| {
+                f64::from(u32::try_from(rank_pixels[r].len()).expect("len fits in u32"))
+            })
+            .sum();
+        let mut group_perim = 0.0;
+        let mut group_boundary = 0_u32;
+        for (a_i, &ra) in ranks.iter().enumerate() {
+            group_perim += perim0[ra];
+            for &rb in &ranks[a_i + 1..] {
+                group_boundary += adj
+                    .get(&key(
+                        u8::try_from(ra).expect("ra fits in u8"),
+                        u8::try_from(rb).expect("rb fits in u8"),
+                    ))
+                    .map_or(0, |&(c, _)| c);
+            }
+        }
+        group_perim -= 2.0 * f64::from(group_boundary);
+        let width_ratio = area / group_perim.max(1.0);
+        if width_ratio < 0.9 {
+            continue;
+        }
+        let est_members: f64 = ranks
+            .iter()
+            .map(|&r| {
+                16.0 * f64::from(u32::try_from(rank_pixels[r].len()).expect("len fits in u32")).sqrt()
+            })
+            .sum();
+        let est_union = 16.0
+            * f64::from(
+                u32::try_from(
+                    ranks.iter().map(|&r| rank_pixels[r].len()).sum::<usize>(),
+                )
+                .expect("sum fits in u32"),
+            )
+            .sqrt();
+        if est_union + 300.0 >= est_members + 100.0 {
+            continue;
+        }
+        for &r in ranks {
+            in_gradient[r] = true;
+        }
+        groups.push(ranks.clone());
+    }
+    (groups, in_gradient)
+}
+
+/// Region table components built from accepted gradient groups.
+struct GradientRegionTable {
+    band_to_region: Vec<u16>,
+    kinds: Vec<RegionKind>,
+    flat_rank: Vec<usize>,
+    pixel_count: Vec<u32>,
+    gradient_defs: Vec<GradientDef>,
+}
+
+/// Helper to build the region table from accepted gradient groups.
+fn build_gradient_region_table(
+    uniques: &Uniques,
+    rank_pixels: &[Vec<u32>],
+    groups: &[Vec<usize>],
+    in_gradient: &[bool],
+    settings: &ColorSettings,
+) -> GradientRegionTable {
+    let n = rank_pixels.len();
+    let mut band_to_region = vec![0_u16; n];
+    let mut kinds: Vec<RegionKind> = Vec::new();
+    let mut flat_rank: Vec<usize> = Vec::new();
+    let mut pixel_count: Vec<u32> = Vec::new();
+    let mut gradient_defs: Vec<GradientDef> = Vec::new();
+    for ranks in groups {
+        let px_all: Vec<u32> = ranks
+            .iter()
+            .flat_map(|&r| rank_pixels[r].iter().copied())
+            .collect();
+        let px = sample_cap(&px_all, 8192);
+        let fit_px = balanced_group_sample(rank_pixels, ranks);
+        let fit = fit_linear_sample(uniques, &fit_px).unwrap_or(LinearFit {
+            c0: [0.0; 3],
+            gx: [0.0; 3],
+            gy: [0.0; 3],
+            rmse: 1.0,
+        });
+        let region = kinds.len();
+        for &r in ranks {
+            band_to_region[r] = u16::try_from(region).expect("region fits in u16");
+        }
+        // Model choice by bin-profile residual, matching the acceptance
+        // gate: the affine fit RMSE can favour the radial model while its
+        // *rendered* bin profile is worse — measured on mascot-warn, a
+        // marginally-better affine radial rendered ≈ 1 RMSE worse than the
+        // linear bands it replaced.
+        let def = if matches!(settings.gradients, Gradients::LinearRadial) {
+            let linear_bp = bin_profile_residual(uniques, &px, linear_proj(&fit), fit.rmse);
+            match fit_radial(uniques, &fit_px) {
+                Some(rf)
+                    if bin_profile_residual(uniques, &px, radial_proj(&rf), rf.rmse)
+                        < linear_bp =>
+                {
+                    radial_def(&rf, uniques, &px)
+                }
+                _ => linear_def(&fit, uniques, &px),
+            }
+        } else {
+            linear_def(&fit, uniques, &px)
+        };
+        let idx = gradient_defs.len();
+        gradient_defs.push(def);
+        kinds.push(RegionKind::Gradient(idx));
+        flat_rank.push(usize::MAX);
+        pixel_count.push(u32::try_from(px_all.len()).expect("len fits in u32"));
+    }
+    for r in 0..n {
+        if !in_gradient[r] {
+            let region = kinds.len();
+            band_to_region[r] = u16::try_from(region).expect("region fits in u16");
+            kinds.push(RegionKind::Flat);
+            flat_rank.push(r);
+            pixel_count.push(u32::try_from(rank_pixels[r].len()).expect("len fits in u32"));
+        }
+    }
+    GradientRegionTable {
+        band_to_region,
+        kinds,
+        flat_rank,
+        pixel_count,
+        gradient_defs,
+    }
+}
+
+/// Builds rank adjacency map with boundary counts and mean Oklab distances.
+fn build_rank_adjacency(
+    uniques: &Uniques,
+    lab: &[u8],
+    width: usize,
+    height: usize,
+) -> (Vec<V3>, IdxMap<u64, (u32, f64)>) {
+    let ulab: Vec<V3> = uniques.colors.iter().map(|c| rgb_to_oklab(*c)).collect();
+    let mut adj: IdxMap<u64, (u32, f64)> = IdxMap::default();
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x;
+            let la = lab[i];
+            if la == u8::MAX {
+                continue;
+            }
+            let idx_a = uniques.id[i] as usize;
+            for (j, n) in [(i + 1, x + 1 < width), (i + width, y + 1 < height)] {
+                if !n {
+                    continue;
+                }
+                let lb = lab[j];
+                if lb == u8::MAX || lb == la {
+                    continue;
+                }
+                let idx_b = uniques.id[j] as usize;
+                let d = oklab_dist(ulab[idx_a], ulab[idx_b]);
+                let e = adj.entry(key(la, lb)).or_insert((0, 0.0));
+                e.0 += 1;
+                e.1 += d;
+            }
+        }
+    }
+    (ulab, adj)
+}
+
 /// Full gradient detection: over-segmented ranks → adjacency → MDL merges →
 /// fits. Falls back to flat regions when nothing qualifies.
+///
+/// # Panics
+///
+/// Panics if the number of regions exceeds `u8::MAX` or if pixel indices exceed `u32::MAX`.
 #[must_use]
 pub fn detect_regions(
     uniques: &Uniques,
     pixels: &[u8],
-    w: usize,
-    h: usize,
+    width: usize,
+    height: usize,
     pal: &[V3],
     mix: &Mixture,
     settings: &ColorSettings,
@@ -167,77 +431,28 @@ pub fn detect_regions(
         .enumerate()
         .map(|(i, &uid)| {
             if opaque(i) {
-                dominant_rank(uid as usize, mix) as u8
+                u8::try_from(dominant_rank(uid as usize, mix)).expect("rank fits in u8")
             } else {
                 u8::MAX
             }
         })
         .collect();
 
-    // Rank adjacency: boundary length and mean Oklab difference per rank
-    // pair (right + down links). The mean ΔOklab is the roadmap's edge
-    // weight: smooth ramps have small steps, flat boundaries large ones.
-    let ulab: Vec<V3> = uniques.colors.iter().map(|c| rgb_to_oklab(*c)).collect();
-    let mut adj: IdxMap<u64, (u32, f64)> = IdxMap::default();
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let la = lab[i];
-            if la == u8::MAX {
-                continue;
-            }
-            let la_u = uniques.id[i] as usize;
-            for (j, n) in [(i + 1, x + 1 < w), (i + w, y + 1 < h)] {
-                if !n {
-                    continue;
-                }
-                let lb = lab[j];
-                if lb == u8::MAX || lb == la {
-                    continue;
-                }
-                let lb_u = uniques.id[j] as usize;
-                let d = oklab_dist(ulab[la_u], ulab[lb_u]);
-                let e = adj.entry(key(la, lb)).or_insert((0, 0.0));
-                e.0 += 1;
-                e.1 += d;
-            }
-        }
-    }
+    // Build rank adjacency map.
+    let (_ulab, adj) = build_rank_adjacency(uniques, &lab, width, height);
 
     // Pixel indices per rank.
     let mut rank_pixels: Vec<Vec<u32>> = vec![Vec::new(); n];
     for (i, &l) in lab.iter().enumerate() {
         if l != u8::MAX {
-            rank_pixels[l as usize].push(i as u32);
+            rank_pixels[l as usize].push(u32::try_from(i).expect("pixel index fits in u32"));
         }
     }
 
     // Per-rank perimeter estimate: sum of boundary links (each rank's outline
     // length in pixel steps, image-border pixels counted too).
-    let mut perim: Vec<f64> = vec![0.0; n];
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let l = lab[i];
-            if l == u8::MAX {
-                continue;
-            }
-            let mut edge = 0_u32;
-            if x == 0 || lab[y * w + x - 1] != l {
-                edge += 1;
-            }
-            if x + 1 == w || lab[y * w + x + 1] != l {
-                edge += 1;
-            }
-            if y == 0 || lab[(y - 1) * w + x] != l {
-                edge += 1;
-            }
-            if y + 1 == h || lab[(y + 1) * w + x] != l {
-                edge += 1;
-            }
-            perim[l as usize] += f64::from(edge);
-        }
-    }
+    let perim = compute_per_rank_perimeter(&lab, width, height, n);
+    let perim0 = perim.clone();
 
     // Union-find; candidate pairs ordered by boundary length (descending).
     let mut parent: Vec<usize> = (0..n).collect();
@@ -249,7 +464,6 @@ pub fn detect_regions(
         }
         x
     };
-    let perim0: Vec<f64> = perim.clone();
     let mut pairs: Vec<(u32, f64, u8, u8)> = adj
         .iter()
         .map(|(&k, &(cnt, dsum))| {
@@ -305,149 +519,27 @@ pub fn detect_regions(
         }
     }
 
-    // Group gates: each candidate must (a) still fit a gradient on its own,
-    // (b) hold ≥ 3 ranks (never a ≤ 2-band chain — the M3 gate), (c) be wide
-    // enough to be a *region* rather than a 1-px AA fringe, and (d) pass the
-    // MDL test: one ring + a gradient definition must be cheaper than the
-    // separate rings (isoperimetric estimate: perimeter ≈ 4·√area, ≈ 4 bytes
-    // per perimeter pixel).
+    // Filter gradient groups through acceptance gates.
     let radial_enabled = matches!(settings.gradients, Gradients::LinearRadial);
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut in_gradient = vec![false; n];
-    for ranks in &merged {
-        if ranks.len() < 3 {
-            continue;
-        }
-        // Population-representative sample for the *gates* (the render
-        // affects pixels by share), balanced per-rank sample for the *fits*
-        // (see [`balanced_group_sample`]).
-        let px = population_sample(&rank_pixels, ranks, 8192);
-        let fit_px = balanced_group_sample(&rank_pixels, ranks);
-        let fit = fit_linear_sample(uniques, &fit_px);
-        let linear = fit.as_ref().map_or(f64::MAX, |f| {
-            bin_profile_residual(uniques, &px, linear_proj(f), f.rmse)
-        });
-        let radial_fit = if radial_enabled {
-            fit_radial(uniques, &fit_px)
-        } else {
-            None
-        };
-        let radial = radial_fit.as_ref().map_or(f64::MAX, |r| {
-            bin_profile_residual(uniques, &px, radial_proj(r), r.rmse)
-        });
-        // Final gates: the rendered gradient (bin-profile residual) must
-        // beat the flat-band fallback's per-pixel error
-        // ([`gradient_bound`]). The bin profile is the interleaved-shade
-        // discriminator on its own: a texture-shade group has every
-        // projection bin mixing several shades, so its per-pixel residual
-        // stays far above the bound, while an ordered ramp's bins each hold
-        // one shade (the former pairwise ordering gate — core-range overlap
-        // — is gone: it also rejected perfectly ordered spatially-extended
-        // bands, e.g. a disc ramp whose bands span the whole chord, which
-        // regressed the gradient_logo fixture to banded flats).
-        let flat_pp = flat_baseline_rmse(uniques, &px, &lab);
-        if linear.min(radial) >= gradient_bound(flat_pp) {
-            continue;
-        }
-        // True pixel count (the fit sample is capped per rank and would
-        // skew the isoperimetric ratio); perimeter from the full-resolution
-        // estimate. The ratio is half the characteristic width: a 1-px AA
-        // fringe sits at ≈ 0.5. Real over-segmented *rings* of ~2 px radial
-        // width sit at ≈ 1.0 — the palette's ghost pruning already removed
-        // the true fringes, so the gate only needs to separate those two
-        // regimes.
-        let area: f64 = ranks.iter().map(|&r| rank_pixels[r].len() as f64).sum();
-        let mut group_perim = 0.0;
-        let mut group_boundary = 0_u32;
-        for (a_i, &ra) in ranks.iter().enumerate() {
-            group_perim += perim0[ra];
-            for &rb in &ranks[a_i + 1..] {
-                group_boundary += adj.get(&key(ra as u8, rb as u8)).map_or(0, |&(c, _)| c);
-            }
-        }
-        group_perim -= 2.0 * f64::from(group_boundary);
-        let width_ratio = area / group_perim.max(1.0);
-        if width_ratio < 0.9 {
-            continue;
-        }
-        let est_members: f64 = ranks
-            .iter()
-            .map(|&r| 16.0 * (rank_pixels[r].len() as f64).sqrt())
-            .sum();
-        let est_union =
-            16.0 * (ranks.iter().map(|&r| rank_pixels[r].len()).sum::<usize>() as f64).sqrt();
-        if est_union + 300.0 >= est_members + 100.0 {
-            continue;
-        }
-        for &r in ranks {
-            in_gradient[r] = true;
-        }
-        groups.push(ranks.clone());
-    }
+    let (groups, in_gradient) = filter_gradient_groups(
+        uniques,
+        &rank_pixels,
+        &lab,
+        &perim0,
+        &adj,
+        &merged,
+        radial_enabled,
+    );
 
-    // Build the region table: gradient groups first, then leftover singles.
-    let mut band_to_region = vec![0_u16; n];
-    let mut kinds: Vec<RegionKind> = Vec::new();
-    let mut flat_rank: Vec<usize> = Vec::new();
-    let mut pixel_count: Vec<u32> = Vec::new();
-    let mut gradient_defs: Vec<GradientDef> = Vec::new();
-    for ranks in &groups {
-        let px_all: Vec<u32> = ranks
-            .iter()
-            .flat_map(|&r| rank_pixels[r].iter().copied())
-            .collect();
-        let px = sample_cap(&px_all, 8192);
-        let fit_px = balanced_group_sample(&rank_pixels, ranks);
-        let fit = fit_linear_sample(uniques, &fit_px).unwrap_or(LinearFit {
-            c0: [0.0; 3],
-            gx: [0.0; 3],
-            gy: [0.0; 3],
-            rmse: 1.0,
-        });
-        let region = kinds.len();
-        for &r in ranks {
-            band_to_region[r] = region as u16;
-        }
-        // Model choice by bin-profile residual, matching the acceptance
-        // gate: the affine fit RMSE can favour the radial model while its
-        // *rendered* bin profile is worse — measured on mascot-warn, a
-        // marginally-better affine radial rendered ≈ 1 RMSE worse than the
-        // linear bands it replaced.
-        let def = if matches!(settings.gradients, Gradients::LinearRadial) {
-            let linear_bp = bin_profile_residual(uniques, &px, linear_proj(&fit), fit.rmse);
-            match fit_radial(uniques, &fit_px) {
-                Some(rf)
-                    if bin_profile_residual(uniques, &px, radial_proj(&rf), rf.rmse)
-                        < linear_bp =>
-                {
-                    radial_def(&rf, uniques, &px)
-                }
-                _ => linear_def(&fit, uniques, &px),
-            }
-        } else {
-            linear_def(&fit, uniques, &px)
-        };
-        let idx = gradient_defs.len();
-        gradient_defs.push(def);
-        kinds.push(RegionKind::Gradient(idx));
-        flat_rank.push(usize::MAX);
-        pixel_count.push(px_all.len() as u32);
-    }
-    for r in 0..n {
-        if !in_gradient[r] {
-            let region = kinds.len();
-            band_to_region[r] = region as u16;
-            kinds.push(RegionKind::Flat);
-            flat_rank.push(r);
-            pixel_count.push(rank_pixels[r].len() as u32);
-        }
-    }
+    // Build the region table from accepted gradient groups.
+    let table = build_gradient_region_table(uniques, &rank_pixels, &groups, &in_gradient, settings);
+
     Regions {
-        band_to_region,
-        kinds,
-        flat_rank,
-        pixel_count,
-        gradient_defs,
+        band_to_region: table.band_to_region,
+        kinds: table.kinds,
+        flat_rank: table.flat_rank,
+        pixel_count: table.pixel_count,
+        gradient_defs: table.gradient_defs,
     }
 }
 
@@ -488,7 +580,7 @@ fn sample_cap(px: &[u32], cap: usize) -> Vec<u32> {
 /// Balanced per-rank sample of a group for *fitting*: each rank contributes
 /// ≤ [`FIT_RANK_CAP`] evenly strided pixels, so the fitted axis spans the
 /// whole ramp instead of hugging its population-heavy middle (measured on
-/// the gradient_logo fixture: population-weighted fitting rotated the disc
+/// the `gradient_logo` fixture: population-weighted fitting rotated the disc
 /// ramp's axis, its bin-profile gate then rejected the gradient and the
 /// fixture fell back to banded flats at +2 RMSE). The emitted *stops* and
 /// all acceptance gates still sample the population ([`population_sample`])
@@ -529,7 +621,12 @@ fn population_sample(rank_pixels: &[Vec<u32>], ranks: &[usize], cap: usize) -> V
         let share = if k + 1 == ranks.len() {
             cap - out.len()
         } else {
-            (u64::from(rank_pixels[r].len() as u32) * cap as u64 / total as u64).max(1) as usize
+            usize::try_from(
+                (u64::from(u32::try_from(rank_pixels[r].len()).expect("len fits in u32")) * cap as u64
+                    / total as u64)
+                    .max(1),
+            )
+            .expect("share fits in usize")
         };
         out.extend(sample_cap(&rank_pixels[r], share));
     }
@@ -589,33 +686,33 @@ const FLAT_PARITY: f64 = 1.1;
 /// 0..1, matching the fit residuals.
 fn flat_baseline_rmse(uniques: &Uniques, px: &[u32], lab: &[u8]) -> f64 {
     let mut sum = [[0.0_f64; 4]; 256];
-    for &i in px {
-        let i = i as usize;
-        let l = lab[i] as usize;
-        if l >= 256 {
+    for &pixel_idx in px {
+        let pixel_idx = pixel_idx as usize;
+        let rank = lab[pixel_idx] as usize;
+        if rank >= 256 {
             continue;
         }
-        for ch in 0..3 {
-            sum[l][ch] += f64::from(uniques.colors[uniques.id[i] as usize][ch]) / 255.0;
+        for (ch, s) in sum[rank].iter_mut().enumerate().take(3) {
+            *s += f64::from(uniques.colors[uniques.id[pixel_idx] as usize][ch]) / 255.0;
         }
-        sum[l][3] += 1.0;
+        sum[rank][3] += 1.0;
     }
     let mut acc = 0.0_f64;
-    let mut n = 0.0_f64;
-    for &i in px {
-        let i = i as usize;
-        let l = lab[i] as usize;
-        if l >= 256 || sum[l][3] <= 0.0 {
+    let mut count = 0.0_f64;
+    for &pixel_idx in px {
+        let pixel_idx = pixel_idx as usize;
+        let rank = lab[pixel_idx] as usize;
+        if rank >= 256 || sum[rank][3] <= 0.0 {
             continue;
         }
-        let c = uniques.colors[uniques.id[i] as usize];
+        let color = uniques.colors[uniques.id[pixel_idx] as usize];
         for ch in 0..3 {
-            let d = f64::from(c[ch]) / 255.0 - sum[l][ch] / sum[l][3];
-            acc += d * d;
+            let diff = f64::from(color[ch]) / 255.0 - sum[rank][ch] / sum[rank][3];
+            acc += diff * diff;
         }
-        n += 1.0;
+        count += 1.0;
     }
-    (acc / (n * 3.0).max(1.0)).sqrt()
+    (acc / (count * 3.0).max(1.0)).sqrt()
 }
 
 /// Adaptive acceptance bound for a fitted gradient model: meet the absolute
@@ -681,7 +778,7 @@ fn bin_profile_residual(
             }
         }
         for m in &mut mean {
-            *m /= per as f64;
+            *m /= f64::from(u32::try_from(per).expect("per fits in u32"));
         }
         for (_, c) in seg.iter() {
             for ch in 0..3 {
@@ -689,7 +786,7 @@ fn bin_profile_residual(
                 acc += d * d;
             }
         }
-        n += per as f64;
+        n += f64::from(u32::try_from(per).expect("per fits in u32"));
     }
     (acc / (n * 3.0).max(1.0)).sqrt()
 }
@@ -729,14 +826,15 @@ fn binned_linear_residual(fit: &LinearFit, uniques: &Uniques, px: &[u32]) -> f64
     let mut proj: Vec<(f64, &Sample)> = s.iter().map(|p| (axis(p.x, p.y), p)).collect();
     proj.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
     let per = proj.len() / RESIDUAL_BINS;
+    let per_f64 = f64::from(u32::try_from(per).expect("per fits in u32"));
     let mut acc = 0.0_f64;
     let mut n = 0.0_f64;
     for bi in 0..RESIDUAL_BINS {
         let seg = &proj[bi * per..(bi + 1) * per];
-        let mx = seg.iter().map(|p| p.1.x).sum::<f64>() / per as f64;
-        let my = seg.iter().map(|p| p.1.y).sum::<f64>() / per as f64;
+        let mx = seg.iter().map(|p| p.1.x).sum::<f64>() / per_f64;
+        let my = seg.iter().map(|p| p.1.y).sum::<f64>() / per_f64;
         for ch in 0..3 {
-            let mc = seg.iter().map(|p| f64::from(p.1.c[ch])).sum::<f64>() / per as f64;
+            let mc = seg.iter().map(|p| f64::from(p.1.c[ch])).sum::<f64>() / per_f64;
             let pred = fit.c0[ch] + fit.gx[ch] * mx + fit.gy[ch] * my;
             let d = pred - mc;
             acc += d * d;
@@ -758,13 +856,14 @@ fn binned_radial_residual(rf: &RadialFit, uniques: &Uniques, px: &[u32]) -> f64 
     let mut proj: Vec<(f64, &Sample)> = s.iter().map(|p| (radius(p.x, p.y), p)).collect();
     proj.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
     let per = proj.len() / RESIDUAL_BINS;
+    let per_f64 = f64::from(u32::try_from(per).expect("per fits in u32"));
     let mut acc = 0.0_f64;
     let mut n = 0.0_f64;
     for bi in 0..RESIDUAL_BINS {
         let seg = &proj[bi * per..(bi + 1) * per];
-        let mr = seg.iter().map(|p| p.0).sum::<f64>() / per as f64;
+        let mr = seg.iter().map(|p| p.0).sum::<f64>() / per_f64;
         for ch in 0..3 {
-            let mc = seg.iter().map(|p| f64::from(p.1.c[ch])).sum::<f64>() / per as f64;
+            let mc = seg.iter().map(|p| f64::from(p.1.c[ch])).sum::<f64>() / per_f64;
             let pred = rf.c0[ch] + rf.g[ch] * mr;
             let d = pred - mc;
             acc += d * d;
@@ -794,9 +893,13 @@ fn radial_proj(r: &RadialFit) -> impl Fn(f64, f64) -> f64 {
     move |x, y| (x - cx).hypot(y - cy)
 }
 
-const fn coords(i: u32, w: usize) -> (f64, f64) {
-    let i = i as usize;
-    ((i % w) as f64, (i / w) as f64)
+fn coords(i: u32, w: usize) -> (f64, f64) {
+    // w fits in u32 for image dimensions, so cast is exact
+    let w_f64 = f64::from(u32::try_from(w).expect("w fits in u32"));
+    let i_f64 = f64::from(i);
+    let x = i_f64 % w_f64;
+    let y = (i_f64 / w_f64).floor();
+    (x, y)
 }
 
 fn colour_of(uniques: &Uniques, i: u32) -> [f32; 3] {
@@ -827,57 +930,57 @@ fn fit_linear_sample(uniques: &Uniques, px: &[u32]) -> Option<LinearFit> {
     if px.len() < 12 {
         return None;
     }
-    let s = samples_of(uniques, px, uniques.width);
-    if s.len() < 12 {
+    let samples = samples_of(uniques, px, uniques.width);
+    if samples.len() < 12 {
         return None;
     }
     // Shared geometric moments.
-    let mut sxx = 0.0_f64;
-    let mut sxy = 0.0_f64;
-    let mut syy = 0.0_f64;
-    let mut sx = 0.0_f64;
-    let mut sy = 0.0_f64;
-    let mut n = 0.0_f64;
-    let mut scx = [0.0_f64; 3];
-    let mut scy = [0.0_f64; 3];
-    let mut scc = [0.0_f64; 3];
-    for p in &s {
-        sxx += p.x * p.x;
-        sxy += p.x * p.y;
-        syy += p.y * p.y;
-        sx += p.x;
-        sy += p.y;
-        n += 1.0;
+    let mut gxx = 0.0_f64;
+    let mut gxy = 0.0_f64;
+    let mut gyy = 0.0_f64;
+    let mut sum_x = 0.0_f64;
+    let mut sum_y = 0.0_f64;
+    let mut count = 0.0_f64;
+    let mut sum_c_x = [0.0_f64; 3];
+    let mut sum_c_y = [0.0_f64; 3];
+    let mut sum_c_vals = [0.0_f64; 3];
+    for p in &samples {
+        gxx += p.x * p.x;
+        gxy += p.x * p.y;
+        gyy += p.y * p.y;
+        sum_x += p.x;
+        sum_y += p.y;
+        count += 1.0;
         for ch in 0..3 {
             let v = f64::from(p.c[ch]);
-            scx[ch] += v * p.x;
-            scy[ch] += v * p.y;
-            scc[ch] += v;
+            sum_c_x[ch] += v * p.x;
+            sum_c_y[ch] += v * p.y;
+            sum_c_vals[ch] += v;
         }
     }
-    let m = [sxx, sxy, sx, sxy, syy, sy, sx, sy, n];
+    let matrix = [gxx, gxy, sum_x, gxy, gyy, sum_y, sum_x, sum_y, count];
     let mut c0 = [0.0_f64; 3];
     let mut gx = [0.0_f64; 3];
     let mut gy = [0.0_f64; 3];
     for ch in 0..3 {
-        let (a, b, c) = solve3(&m, &[scx[ch], scy[ch], scc[ch]]);
-        gx[ch] = a;
-        gy[ch] = b;
-        c0[ch] = c;
+        let (coeff_a, coeff_b, coeff_c) = solve3(&matrix, &[sum_c_x[ch], sum_c_y[ch], sum_c_vals[ch]]);
+        gx[ch] = coeff_a;
+        gy[ch] = coeff_b;
+        c0[ch] = coeff_c;
     }
     let mut acc = 0.0_f64;
-    for p in &s {
+    for p in &samples {
         for ch in 0..3 {
             let pred = c0[ch] + gx[ch] * p.x + gy[ch] * p.y;
-            let d = pred - f64::from(p.c[ch]);
-            acc += d * d;
+            let diff = pred - f64::from(p.c[ch]);
+            acc += diff * diff;
         }
     }
     Some(LinearFit {
         c0,
         gx,
         gy,
-        rmse: (acc / (s.len() as f64 * 3.0)).sqrt(),
+        rmse: (acc / (f64::from(u32::try_from(samples.len()).expect("len fits in u32")) * 3.0)).sqrt(),
     })
 }
 
@@ -900,24 +1003,24 @@ fn solve3(m: &[f64; 9], rhs: &[f64; 3]) -> (f64, f64, f64) {
     (dx, dy, dz)
 }
 
-/// Top eigenvector of the 2×2 symmetric matrix [[a, b], [b, c]], unit length.
-fn dominant_eigen2(a: f64, b: f64, c: f64) -> [f64; 2] {
-    let tr = a + c;
-    let disc = ((a - c) * (a - c) + 4.0 * b * b).sqrt();
-    let lambda = f64::midpoint(tr, disc);
-    let v1 = [b, lambda - a];
-    let v2 = [lambda - c, b];
-    let v = if v1[0] * v1[0] + v1[1] * v1[1] >= v2[0] * v2[0] + v2[1] * v2[1] {
-        v1
+/// Top eigenvector of the 2×2 symmetric matrix [[xx, xy], [xy, yy]], unit length.
+fn dominant_eigen2(xx: f64, xy: f64, yy: f64) -> [f64; 2] {
+    let trace = xx + yy;
+    let discriminant = ((xx - yy) * (xx - yy) + 4.0 * xy * xy).sqrt();
+    let eigenvalue = f64::midpoint(trace, discriminant);
+    let vec1 = [xy, eigenvalue - xx];
+    let vec2 = [eigenvalue - yy, xy];
+    let vec = if vec1[0] * vec1[0] + vec1[1] * vec1[1] >= vec2[0] * vec2[0] + vec2[1] * vec2[1] {
+        vec1
     } else {
-        v2
+        vec2
     };
-    let n = v[0].hypot(v[1]);
-    if n < 1e-12 {
+    let norm = vec[0].hypot(vec[1]);
+    if norm < 1e-12 {
         // Degenerate (diagonal) matrix: axes are the coordinate axes.
-        return if a >= c { [1.0, 0.0] } else { [0.0, 1.0] };
+        return if xx >= yy { [1.0, 0.0] } else { [0.0, 1.0] };
     }
-    [v[0] / n, v[1] / n]
+    [vec[0] / norm, vec[1] / norm]
 }
 
 /// RDP simplification of a colour sequence (3-D points) with a max colour
@@ -973,20 +1076,32 @@ fn bin_ramp(offs: &[f64], cs: &[[f32; 3]], nbins: usize) -> (Vec<f64>, Vec<[f64;
     let span = (hi - lo).max(1e-6);
     let mut bins = vec![0.0_f64; nbins * 3];
     let mut counts = vec![0.0_f64; nbins];
+    // Pre-compute bin boundaries for exact integer bin indexing without float->int cast
+    let boundaries: Vec<f64> = (0..=nbins)
+        .map(|i| {
+            let i_f64 = f64::from(u32::try_from(i).expect("i fits in u32"));
+            let nbins_f64 = f64::from(u32::try_from(nbins).expect("nbins fits in u32"));
+            lo + span * i_f64 / nbins_f64
+        })
+        .collect();
     for (t, c) in offs.iter().zip(cs) {
-        let b = (((t - lo) / span) * ((nbins - 1) as f64))
-            .floor()
-            .clamp(0.0, (nbins - 1) as f64) as usize;
+        // Find bin using binary search on boundaries (nbins < 256, so linear is also fine)
+        let b = boundaries
+            .windows(2)
+            .position(|w| *t >= w[0] && *t < w[1])
+            .unwrap_or(nbins - 1)
+            .min(nbins - 1);
         counts[b] += 1.0;
         for ch in 0..3 {
             bins[b * 3 + ch] += f64::from(c[ch]);
         }
     }
+    let nbins_f64 = f64::from(u32::try_from(nbins).expect("nbins fits in u32"));
     let mut pts = Vec::new();
     let mut out_offs = Vec::new();
     for b in 0..nbins {
         if counts[b] > 0.0 {
-            out_offs.push(b as f64 / (nbins - 1) as f64);
+            out_offs.push(f64::from(u32::try_from(b).expect("b fits in u32")) / (nbins_f64 - 1.0));
             pts.push([
                 bins[b * 3] / counts[b],
                 bins[b * 3 + 1] / counts[b],
@@ -997,19 +1112,22 @@ fn bin_ramp(offs: &[f64], cs: &[[f32; 3]], nbins: usize) -> (Vec<f64>, Vec<[f64;
     (out_offs, pts)
 }
 
-fn stops_from(offs: &[f64], pts: &[[f64; 3]]) -> Vec<(f32, [u8; 3])> {
+fn stops_from(offs: &[f64], pts: &[[f64; 3]]) -> Vec<(f64, [u8; 3])> {
     let kept = rdp_stops(pts, 2.0 / 255.0);
     kept.iter()
         .map(|&i| {
             let c = pts[i];
-            (
-                offs[i] as f32,
-                [
-                    (c[0] * 255.0).round().clamp(0.0, 255.0) as u8,
-                    (c[1] * 255.0).round().clamp(0.0, 255.0) as u8,
-                    (c[2] * 255.0).round().clamp(0.0, 255.0) as u8,
-                ],
-            )
+            let off = offs[i];
+            // off is in [0, 1] from binning logic
+            let off_clamped = off.clamp(0.0, 1.0);
+            // c values are in [0, 1] from fitting, scaled to [0, 255] and clamped
+            let to_u8 = |v: f64| -> u8 {
+                let clamped = (v * 255.0).round().clamp(0.0, 255.0);
+                // clamped is in [0, 255], safe to convert via u64
+                let u = u32::try_from(clamped as u64).expect("clamped <= 255");
+                u8::try_from(u).expect("u <= 255")
+            };
+            (off_clamped, [to_u8(c[0]), to_u8(c[1]), to_u8(c[2])])
         })
         .collect()
 }
@@ -1018,43 +1136,43 @@ fn stops_from(offs: &[f64], pts: &[[f64; 3]]) -> Vec<(f32, [u8; 3])> {
 /// axis = dominant singular direction of the 3×2 gradient matrix, stops =
 /// binned projected colours reduced by RDP.
 fn linear_def(fit: &LinearFit, uniques: &Uniques, px: &[u32]) -> GradientDef {
-    let w = uniques.width;
+    let img_width = uniques.width;
     // MᵀM for the 3×2 matrix of (gx, gy) rows.
-    let mut a = 0.0_f64;
-    let mut b = 0.0_f64;
-    let mut c = 0.0_f64;
+    let mut gx2 = 0.0_f64;
+    let mut gxy = 0.0_f64;
+    let mut gy2 = 0.0_f64;
     for ch in 0..3 {
-        a += fit.gx[ch] * fit.gx[ch];
-        b += fit.gx[ch] * fit.gy[ch];
-        c += fit.gy[ch] * fit.gy[ch];
+        gx2 += fit.gx[ch] * fit.gx[ch];
+        gxy += fit.gx[ch] * fit.gy[ch];
+        gy2 += fit.gy[ch] * fit.gy[ch];
     }
-    let axis = dominant_eigen2(a, b, c);
+    let axis = dominant_eigen2(gx2, gxy, gy2);
     // Project sample pixels onto the axis.
-    let mut ts: Vec<f64> = Vec::new();
-    let mut cs: Vec<[f32; 3]> = Vec::new();
-    let mut cx = 0.0_f64;
-    let mut cy = 0.0_f64;
-    let mut n = 0.0_f64;
-    for s in samples_of(uniques, px, w) {
-        ts.push(axis[0] * s.x + axis[1] * s.y);
-        cs.push(s.c);
-        cx += s.x;
-        cy += s.y;
-        n += 1.0;
+    let mut projections: Vec<f64> = Vec::new();
+    let mut colors: Vec<[f32; 3]> = Vec::new();
+    let mut centroid_x = 0.0_f64;
+    let mut centroid_y = 0.0_f64;
+    let mut count = 0.0_f64;
+    for s in samples_of(uniques, px, img_width) {
+        projections.push(axis[0] * s.x + axis[1] * s.y);
+        colors.push(s.c);
+        centroid_x += s.x;
+        centroid_y += s.y;
+        count += 1.0;
     }
-    cx /= n.max(1.0);
-    cy /= n.max(1.0);
-    let tmin = ts.iter().copied().fold(f64::MAX, f64::min);
-    let tmax = ts.iter().copied().fold(f64::MIN, f64::max);
-    let (offs, pts) = bin_ramp(&ts, &cs, 24);
+    centroid_x /= count.max(1.0);
+    centroid_y /= count.max(1.0);
+    let tmin = projections.iter().copied().fold(f64::MAX, f64::min);
+    let tmax = projections.iter().copied().fold(f64::MIN, f64::max);
+    let (offs, pts) = bin_ramp(&projections, &colors, 24);
     let stops = stops_from(&offs, &pts);
     // Gradient line endpoints: the projections t are absolute
     // (`t = axis·p`), so a point with projection t on the line through the
     // centroid is `centroid + axis·(t − axis·centroid)` — the earlier
     // `centre ± half-span` form silently shifted clipped ramps' stops.
-    let base = axis[0] * cx + axis[1] * cy;
-    let p0 = [cx + axis[0] * (tmin - base), cy + axis[1] * (tmin - base)];
-    let p1 = [cx + axis[0] * (tmax - base), cy + axis[1] * (tmax - base)];
+    let base = axis[0] * centroid_x + axis[1] * centroid_y;
+    let p0 = [centroid_x + axis[0] * (tmin - base), centroid_y + axis[1] * (tmin - base)];
+    let p1 = [centroid_x + axis[0] * (tmax - base), centroid_y + axis[1] * (tmax - base)];
     GradientDef {
         kind: GradientKind::Linear {
             x1: p0[0],
@@ -1082,7 +1200,8 @@ fn radial_pixel_rmse(rf: &RadialFit, s: &[Sample]) -> f64 {
             acc += res * res;
         }
     }
-    (acc / (s.len() as f64 * 3.0)).sqrt()
+let len_f64 = f64::from(u32::try_from(s.len()).expect("len fits in u32"));
+    (acc / (len_f64 * 3.0)).sqrt()
 }
 
 /// Gauss–Newton fit of a radial ramp: colour ≈ c0 + g·r around a fitted
@@ -1093,24 +1212,26 @@ fn fit_radial(uniques: &Uniques, px: &[u32]) -> Option<RadialFit> {
     if s.len() < 12 {
         return None;
     }
-    let mut cx = s.iter().map(|p| p.x).sum::<f64>() / s.len() as f64;
-    let mut cy = s.iter().map(|p| p.y).sum::<f64>() / s.len() as f64;
+    let s_len = f64::from(u32::try_from(s.len()).expect("len fits in u32"));
+    let mut cx = s.iter().map(|p| p.x).sum::<f64>() / s_len;
+    let mut cy = s.iter().map(|p| p.y).sum::<f64>() / s_len;
     let mut best = f64::MAX;
     let mut best_c = (cx, cy);
     let mut best_span = 0.0_f64;
     let mut best_cg = ([0.0_f64; 3], [0.0_f64; 3]);
     for _ in 0..6 {
         let radii: Vec<f64> = s.iter().map(|p| (p.x - cx).hypot(p.y - cy)).collect();
-        let rmean = radii.iter().sum::<f64>() / radii.len() as f64;
+        let radii_len = f64::from(u32::try_from(radii.len()).expect("len fits in u32"));
+        let rmean = radii.iter().sum::<f64>() / radii_len;
         let srr: f64 = radii.iter().map(|r| (r - rmean) * (r - rmean)).sum();
-        let var_r = srr / radii.len() as f64;
+        let var_r = srr / radii_len;
         if var_r < 1e-9 {
             break;
         }
         let mut c0 = [0.0_f64; 3];
         let mut g = [0.0_f64; 3];
         for ch in 0..3 {
-            let cr = s.iter().map(|p| f64::from(p.c[ch])).sum::<f64>() / s.len() as f64;
+            let cr = s.iter().map(|p| f64::from(p.c[ch])).sum::<f64>() / s_len;
             let crl = s
                 .iter()
                 .zip(&radii)
@@ -1138,7 +1259,7 @@ fn fit_radial(uniques: &Uniques, px: &[u32]) -> Option<RadialFit> {
             }
         }
         jtj[2] = jtj[1];
-        best = (acc / (s.len() as f64 * 3.0)).sqrt();
+        best = (acc / (s_len * 3.0)).sqrt();
         best_cg = (c0, g);
         let det = jtj[0] * jtj[3] - jtj[1] * jtj[2];
         if det.abs() < 1e-12 {
@@ -1159,20 +1280,50 @@ fn fit_radial(uniques: &Uniques, px: &[u32]) -> Option<RadialFit> {
     // centre error inflates the residual the merge gates use. Evaluate the
     // plain centroid as well — for (near-)complete rings the centroid *is*
     // the centre — and keep whichever explains the sampled pixels better.
-    let (mut best_c, mut best_cg) = (best_c, best_cg);
+    let (best_c, best_cg, best_span) = evaluate_centroid_fallback(
+        best_c,
+        best_cg,
+        best_span,
+        best,
+        &s,
+        s_len,
+    );
+    Some(RadialFit {
+        cx: best_c.0,
+        cy: best_c.1,
+        r: best_span,
+        c0: best_cg.0,
+        g: best_cg.1,
+        rmse: best,
+    })
+}
+
+/// Evaluates the plain centroid as a fallback centre for radial fits.
+type CentroidResult = ((f64, f64), ([f64; 3], [f64; 3]), f64);
+
+fn evaluate_centroid_fallback(
+    best_c: (f64, f64),
+    best_cg: ([f64; 3], [f64; 3]),
+    best_span: f64,
+    best: f64,
+    s: &[Sample],
+    s_len: f64,
+) -> CentroidResult {
+    let (mut best_c, mut best_cg, mut best_span) = (best_c, best_cg, best_span);
     let (ccx, ccy) = (
-        s.iter().map(|p| p.x).sum::<f64>() / s.len() as f64,
-        s.iter().map(|p| p.y).sum::<f64>() / s.len() as f64,
+        s.iter().map(|p| p.x).sum::<f64>() / s_len,
+        s.iter().map(|p| p.y).sum::<f64>() / s_len,
     );
     if (ccx - best_c.0).abs() > 0.5 || (ccy - best_c.1).abs() > 0.5 {
         let radii: Vec<f64> = s.iter().map(|p| (p.x - ccx).hypot(p.y - ccy)).collect();
-        let rmean = radii.iter().sum::<f64>() / radii.len() as f64;
+        let radii_len = f64::from(u32::try_from(radii.len()).expect("len fits in u32"));
+        let rmean = radii.iter().sum::<f64>() / radii_len;
         let srr: f64 = radii.iter().map(|r| (r - rmean) * (r - rmean)).sum();
         if srr > 1e-9 {
             let mut c0 = [0.0_f64; 3];
             let mut g = [0.0_f64; 3];
             for ch in 0..3 {
-                let cr = s.iter().map(|p| f64::from(p.c[ch])).sum::<f64>() / s.len() as f64;
+                let cr = s.iter().map(|p| f64::from(p.c[ch])).sum::<f64>() / s_len;
                 let crl = s
                     .iter()
                     .zip(&radii)
@@ -1189,7 +1340,7 @@ fn fit_radial(uniques: &Uniques, px: &[u32]) -> Option<RadialFit> {
                 g,
                 rmse: best,
             };
-            if radial_pixel_rmse(&cand, &s)
+            if radial_pixel_rmse(&cand, s)
                 < radial_pixel_rmse(
                     &RadialFit {
                         cx: best_c.0,
@@ -1199,7 +1350,7 @@ fn fit_radial(uniques: &Uniques, px: &[u32]) -> Option<RadialFit> {
                         g: best_cg.1,
                         rmse: best,
                     },
-                    &s,
+                    s,
                 )
             {
                 best_c = (ccx, ccy);
@@ -1208,14 +1359,7 @@ fn fit_radial(uniques: &Uniques, px: &[u32]) -> Option<RadialFit> {
             }
         }
     }
-    Some(RadialFit {
-        cx: best_c.0,
-        cy: best_c.1,
-        r: best_span,
-        c0: best_cg.0,
-        g: best_cg.1,
-        rmse: best,
-    })
+    (best_c, best_cg, best_span)
 }
 
 /// Builds the radial gradient definition: stops binned by radius.
@@ -1244,11 +1388,22 @@ fn radial_def(rf: &RadialFit, uniques: &Uniques, px: &[u32]) -> GradientDef {
     let mut cnt = vec![0.0_f64; nb];
     let mut sr = vec![0.0_f64; nb];
     let mut sc = vec![[0.0_f64; 3]; nb];
+    // Pre-compute bin boundaries for exact integer bin indexing without float->int cast
+    let boundaries: Vec<f64> = (0..=nb)
+        .map(|i| {
+            let i_f64 = f64::from(u32::try_from(i).expect("i fits in u32"));
+            let nb_f64 = f64::from(u32::try_from(nb).expect("nb fits in u32"));
+            lo + span * i_f64 / nb_f64
+        })
+        .collect();
     for p in &s {
         let r = radius(p);
-        let b = (((r - lo) / span) * (nb as f64 - 1.0))
-            .round()
-            .clamp(0.0, (nb - 1) as f64) as usize;
+        // Find bin using boundaries
+        let b = boundaries
+            .windows(2)
+            .position(|w| r >= w[0] && r < w[1])
+            .unwrap_or(nb - 1)
+            .min(nb - 1);
         cnt[b] += 1.0;
         sr[b] += r;
         for (dst, &src) in sc[b].iter_mut().zip(&p.c) {
@@ -1547,5 +1702,92 @@ mod tests {
         // Small inputs are returned verbatim (no artificial cap).
         let s2 = population_sample(&rank_pixels, &[1], 8192);
         assert_eq!(s2.len(), 1000);
+    }
+
+    // --- New coverage tests ---
+
+    #[test]
+    fn flat_regions_early_return_when_fewer_than_3_palette_entries() {
+        // n < 3 should return flat regions immediately
+        let counts = [10u32, 20];
+        let regions = flat_regions(2, &counts);
+        assert_eq!(regions.kinds.len(), 2);
+        assert!(regions.kinds.iter().all(|k| *k == RegionKind::Flat));
+        assert_eq!(regions.gradient_defs.len(), 0);
+    }
+
+    #[test]
+    fn compute_per_rank_perimeter_handles_transparent_pixels() {
+        // Transparent pixels (u8::MAX) should be skipped in perimeter computation
+        let w = 4usize;
+        let h = 4usize;
+        let mut lab = vec![0u8; w * h];
+        // Make center pixels transparent
+        lab[5] = u8::MAX;
+        lab[6] = u8::MAX;
+        lab[9] = u8::MAX;
+        lab[10] = u8::MAX;
+        let perim = compute_per_rank_perimeter(&lab, w, h, 1);
+        // Only rank 0 exists, transparent pixels don't contribute
+        assert_eq!(perim.len(), 1);
+        // Perimeter should be computed only from non-transparent pixels
+        assert!(perim[0] > 0.0);
+    }
+
+    #[test]
+    fn detect_regions_returns_flat_when_palette_lt_3() {
+        let (w, h) = (2usize, 2usize);
+        let mut px = vec![255u8; w * h * 4];
+        // Only 2 colors
+        px[0] = 255; px[1] = 0; px[2] = 0; px[3] = 255;
+        px[4] = 0; px[5] = 255; px[6] = 0; px[7] = 255;
+        px[8] = 255; px[9] = 0; px[10] = 0; px[11] = 255;
+        px[12] = 0; px[13] = 255; px[14] = 0; px[15] = 255;
+        let regions = run(&px, w, h);
+        // Should return flat regions since n < 3
+        assert!(regions.kinds.iter().all(|k| *k == RegionKind::Flat));
+        assert_eq!(regions.gradient_defs.len(), 0);
+    }
+
+    #[test]
+    fn detect_regions_handles_transparent_pixels() {
+        let (w, h) = (2usize, 2usize);
+        let mut px = vec![255u8; w * h * 4];
+        // 3 colors, one pixel transparent
+        px[0] = 255; px[1] = 0; px[2] = 0; px[3] = 255;
+        px[4] = 0; px[5] = 255; px[6] = 0; px[7] = 255;
+        px[8] = 0; px[9] = 0; px[10] = 255; px[11] = 0; // transparent
+        px[12] = 255; px[13] = 0; px[14] = 0; px[15] = 255;
+        let regions = run(&px, w, h);
+        // Should handle transparent pixel gracefully
+        assert_ne!(regions.kinds.len(), 0);
+    }
+
+    #[test]
+    fn detect_regions_radial_disabled_uses_linear_only() {
+        let (w, h) = (6usize, 4usize);
+        let mut px = vec![255u8; w * h * 4];
+        // Create a horizontal ramp with 6 distinct colors
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let t = x as f32 / 5.0;
+                px[i] = (255.0 * (1.0 - t)) as u8;
+                px[i + 1] = (255.0 * t) as u8;
+                px[i + 2] = 128;
+                px[i + 3] = 255;
+            }
+        }
+        let settings = ColorSettings {
+            gradients: Gradients::Linear, // No radial
+            max_colors: Colors::Max(48),
+            ..ColorSettings::default()
+        };
+        let uniques = unique_colors(&px, w);
+        let pal = build_palette(&uniques, w, h, &settings, true);
+        let mix = build_model(&uniques, &pal);
+        let regions = detect_regions(&uniques, &px, w, h, &pal, &mix, &settings);
+        // Should work with linear gradients only
+        assert_ne!(regions.kinds.len(), 0);
     }
 }

@@ -5,7 +5,7 @@
 //! single knobs. Writes <name>.svg, <name>.diff.png (heatmap), prints a metrics row.
 
 use std::path::Path;
-use wraith_core::settings::*;
+use wraith_core::settings::{ColorSettings, Colors, LineworkPolicy, Gradients, Mode, ContentPreset, Minify};
 use wraith_core::{Settings, convert};
 
 fn srgb_lin(c: f32) -> f32 {
@@ -18,20 +18,25 @@ fn srgb_lin(c: f32) -> f32 {
 }
 fn oklab(p: [u8; 3]) -> [f32; 3] {
     let (r, g, b) = (
-        srgb_lin(p[0] as f32),
-        srgb_lin(p[1] as f32),
-        srgb_lin(p[2] as f32),
+        srgb_lin(f32::from(p[0])),
+        srgb_lin(f32::from(p[1])),
+        srgb_lin(f32::from(p[2])),
     );
-    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
-    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
-    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    let l = (0.412_221_47 * r + 0.536_332_54 * g + 0.051_445_99 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_84 * g + 0.629_978_7 * b).cbrt();
     [
-        0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-        1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-        0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_04 * l + 0.782_771_8 * m - 0.808_675_8 * s,
     ]
 }
 
+/// Applies key-value overrides to a  instance.
+///
+/// # Panics
+/// Panics if  fails to parse as the expected type (f32, u8, or bool).
+/// Caller should validate inputs before calling.
 pub fn apply(c: &mut ColorSettings, k: &str, v: &str) {
     let f = || v.parse::<f32>().unwrap();
     let u = || v.parse::<u8>().unwrap();
@@ -81,9 +86,9 @@ fn main() {
     let (w, h) = img.dimensions();
     let mut refrgb = Vec::with_capacity((w * h * 3) as usize);
     for p in img.pixels() {
-        let al = p[3] as u32;
+        let al = u32::from(p[3]);
         for c in 0..3 {
-            refrgb.push(((p[c] as u32 * al + 255 * (255 - al)) / 255) as u8);
+            refrgb.push(((u32::from(p[c]) * al + 255 * (255 - al)) / 255) as u8);
         }
     }
     let ink_ref: Vec<bool> = refrgb.chunks(3).map(|p| luma(p) < 70.0).collect();
@@ -116,8 +121,8 @@ fn main() {
             let (r0, r1) = (&refrgb[i * 3..i * 3 + 3], &ren[i * 3..i * 3 + 3]);
             let mut mx = 0i32;
             for c in 0..3 {
-                let d = r0[c] as i32 - r1[c] as i32;
-                s2 += (d * d) as f64;
+                let d = i32::from(r0[c]) - i32::from(r1[c]);
+                s2 += f64::from(d * d);
                 mx = mx.max(d.abs());
             }
             if mx > 40 {
@@ -175,5 +180,5 @@ fn main() {
     }
 }
 fn luma(p: &[u8]) -> f32 {
-    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+    0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])
 }

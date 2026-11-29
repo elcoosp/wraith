@@ -35,15 +35,15 @@ pub fn lin(u: u8) -> f32 {
 
 /// sRGB u8 → Oklab (perceptual space used for all palette decisions).
 #[must_use]
-pub fn rgb_to_oklab(c: [u8; 3]) -> V3 {
-    let (r, g, b) = (lin(c[0]), lin(c[1]), lin(c[2]));
-    let l = (0.412_221_5 * r + 0.536_332_5 * g + 0.051_445_99 * b).cbrt();
-    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
-    let s = (0.088_302_46 * r + 0.281_718_84 * g + 0.629_978_7 * b).cbrt();
+pub fn rgb_to_oklab(color: [u8; 3]) -> V3 {
+    let (r, g, b) = (lin(color[0]), lin(color[1]), lin(color[2]));
+    let l_cuberoot = (0.412_221_5 * r + 0.536_332_5 * g + 0.051_445_99 * b).cbrt();
+    let m_cuberoot = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s_cuberoot = (0.088_302_46 * r + 0.281_718_84 * g + 0.629_978_7 * b).cbrt();
     [
-        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
-        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
-        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+        0.210_454_26 * l_cuberoot + 0.793_617_8 * m_cuberoot - 0.004_072_047 * s_cuberoot,
+        1.977_998_5 * l_cuberoot - 2.428_592_2 * m_cuberoot + 0.450_593_7 * s_cuberoot,
+        0.025_904_037 * l_cuberoot + 0.782_771_77 * m_cuberoot - 0.808_675_77 * s_cuberoot,
     ]
 }
 
@@ -74,9 +74,9 @@ pub fn oklab_to_rgb(c: V3) -> [u8; 3] {
 
 /// Squared Euclidean distance in 3-space.
 #[must_use]
-pub fn d2(a: V3, b: V3) -> f32 {
-    let (x, y, z) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-    x * x + y * y + z * z
+pub fn d2(color_a: V3, color_b: V3) -> f32 {
+    let (dx, dy, dz) = (color_a[0] - color_b[0], color_a[1] - color_b[1], color_a[2] - color_b[2]);
+    dx * dx + dy * dy + dz * dz
 }
 
 /// Nearest palette entry to `c` (index into `pal`).
@@ -307,24 +307,24 @@ fn bounded_points(uniques: &Uniques) -> (Vec<V3>, Vec<f32>) {
         if wt <= 0.0 {
             continue;
         }
-        let [r, g, b] = c;
-        let key = (u32::from(r >> 3) << 10) | (u32::from(g >> 3) << 5) | u32::from(b >> 3);
+        let [red, green, blue] = c;
+        let key = (u32::from(red >> 3) << 10) | (u32::from(green >> 3) << 5) | u32::from(blue >> 3);
         let e = bins.entry(key).or_insert_with(|| {
             order.push(key);
             (order.len() - 1, [0.0; 3], 0.0)
         });
-        let [l, a, bb] = ulab[u];
-        e.1[0] += f64::from(l) * wt;
-        e.1[1] += f64::from(a) * wt;
-        e.1[2] += f64::from(bb) * wt;
+        let [l_val, a_val, b_val] = ulab[u];
+        e.1[0] += f64::from(l_val) * wt;
+        e.1[1] += f64::from(a_val) * wt;
+        e.1[2] += f64::from(b_val) * wt;
         e.2 += wt;
     }
     let mut pts = vec![[0.0_f32; 3]; order.len()];
     let mut w_scalar = vec![0.0_f32; order.len()];
     for (_, (idx, sum, cnt)) in bins {
         if cnt > 0.0 {
-            let [s0, s1, s2] = sum;
-            pts[idx] = [(s0 / cnt) as f32, (s1 / cnt) as f32, (s2 / cnt) as f32];
+            let [sum_l, sum_a, sum_b] = sum;
+            pts[idx] = [(sum_l / cnt) as f32, (sum_a / cnt) as f32, (sum_b / cnt) as f32];
             w_scalar[idx] = cnt as f32;
         }
     }
@@ -423,16 +423,15 @@ pub fn build_palette(
         && !out_pal
             .iter()
             .any(|&[l, a, b]| l > 0.96 && (a * a + b * b) < 0.0004)
+        && let Some(last) = out_pal.last_mut()
     {
-        if let Some(last) = out_pal.last_mut() {
-            *last = [1.0, 0.0, 0.0];
-        }
+        *last = [1.0, 0.0, 0.0];
     }
     out_pal
 }
 
-fn refine_interior_medians(pal: &mut [V3], uniques: &Uniques, w: usize, h: usize) -> f32 {
-    if w < 3 || h < 3 || pal.is_empty() {
+fn refine_interior_medians(pal: &mut [V3], uniques: &Uniques, width: usize, height: usize) -> f32 {
+    if width < 3 || height < 3 || pal.is_empty() {
         return 0.0;
     }
     let lab_u: Vec<usize> = uniques
@@ -441,9 +440,9 @@ fn refine_interior_medians(pal: &mut [V3], uniques: &Uniques, w: usize, h: usize
         .map(|c| nearest(rgb_to_oklab(*c), pal))
         .collect();
     let mut ch_samples: Vec<[Vec<u8>; 3]> = vec![[Vec::new(), Vec::new(), Vec::new()]; pal.len()];
-    for y in 1..h - 1 {
-        let row = y * w;
-        for x in 1..w - 1 {
+    for y in 1..height - 1 {
+        let row = y * width;
+        for x in 1..width - 1 {
             let i = row + x;
             let uid = uniques.id[i] as usize;
             if uniques.count[uid] <= 0.0 {
@@ -452,13 +451,13 @@ fn refine_interior_medians(pal: &mut [V3], uniques: &Uniques, w: usize, h: usize
             let l = lab_u[uid];
             if lab_u[uniques.id[i - 1] as usize] == l
                 && lab_u[uniques.id[i + 1] as usize] == l
-                && lab_u[uniques.id[i - w] as usize] == l
-                && lab_u[uniques.id[i + w] as usize] == l
+                && lab_u[uniques.id[i - width] as usize] == l
+                && lab_u[uniques.id[i + width] as usize] == l
             {
-                let [r, g, b] = uniques.colors[uid];
-                ch_samples[l][0].push(r);
-                ch_samples[l][1].push(g);
-                ch_samples[l][2].push(b);
+                let [red, green, blue] = uniques.colors[uid];
+                ch_samples[l][0].push(red);
+                ch_samples[l][1].push(green);
+                ch_samples[l][2].push(blue);
             }
         }
     }
@@ -485,7 +484,7 @@ fn refine_interior_medians(pal: &mut [V3], uniques: &Uniques, w: usize, h: usize
     }
 }
 
-fn prune_ghosts(pal: &mut Vec<V3>, uniques: &Uniques, w: usize, h: usize) {
+fn prune_ghosts(pal: &mut Vec<V3>, uniques: &Uniques, width: usize, height: usize) {
     for _ in 0..4 {
         if pal.len() < 3 {
             break;
@@ -498,26 +497,26 @@ fn prune_ghosts(pal: &mut Vec<V3>, uniques: &Uniques, w: usize, h: usize) {
         let psrgb: Vec<V3> = pal
             .iter()
             .map(|c| {
-                let [r, g, b] = oklab_to_rgb(*c);
+                let [red, green, blue] = oklab_to_rgb(*c);
                 [
-                    f32::from(r) / 255.0,
-                    f32::from(g) / 255.0,
-                    f32::from(b) / 255.0,
+                    f32::from(red) / 255.0,
+                    f32::from(green) / 255.0,
+                    f32::from(blue) / 255.0,
                 ]
             })
             .collect();
         let lab = |i: usize| lab_u[uniques.id[i] as usize];
         let mut total = vec![0_u32; pal.len()];
         let mut inner = vec![0_u32; pal.len()];
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
+        for y in 0..height {
+            for x in 0..width {
+                let i = y * width + x;
                 let l = lab(i);
                 total[l as usize] += 1;
                 let ok = (x == 0 || lab(i - 1) == l)
-                    && (x + 1 == w || lab(i + 1) == l)
-                    && (y == 0 || lab(i - w) == l)
-                    && (y + 1 == h || lab(i + w) == l);
+                    && (x + 1 == width || lab(i + 1) == l)
+                    && (y == 0 || lab(i - width) == l)
+                    && (y + 1 == height || lab(i + width) == l);
                 if ok {
                     inner[l as usize] += 1;
                 }

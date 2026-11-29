@@ -45,21 +45,21 @@ const PRIMITIVE_MIN_DOMINANCE: f64 = 0.9;
 /// algebraic least-squares fit this cannot mirror the centre across the
 /// chord on nearly-straight runs, which is what made rewritten arcs take the
 /// wrong (canvas-spanning) side of their chord.
-fn circumcircle(a: P, b: P, c: P) -> Option<(f64, f64, f64)> {
-    let d = 2.0 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
-    if d.abs() < 1e-12 {
+fn circumcircle(p1: P, p2: P, p3: P) -> Option<(f64, f64, f64)> {
+    let denom = 2.0 * (p1[0] * (p2[1] - p3[1]) + p2[0] * (p3[1] - p1[1]) + p3[0] * (p1[1] - p2[1]));
+    if denom.abs() < 1e-12 {
         return None;
     }
-    let a2 = a[0] * a[0] + a[1] * a[1];
-    let b2 = b[0] * b[0] + b[1] * b[1];
-    let c2 = c[0] * c[0] + c[1] * c[1];
-    let cx = (a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d;
-    let cy = (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d;
-    let r = (a[0] - cx).hypot(a[1] - cy);
-    if !r.is_finite() || r < 1e-9 {
+    let p1_sq = p1[0] * p1[0] + p1[1] * p1[1];
+    let p2_sq = p2[0] * p2[0] + p2[1] * p2[1];
+    let p3_sq = p3[0] * p3[0] + p3[1] * p3[1];
+    let center_x = (p1_sq * (p2[1] - p3[1]) + p2_sq * (p3[1] - p1[1]) + p3_sq * (p1[1] - p2[1])) / denom;
+    let center_y = (p1_sq * (p3[0] - p2[0]) + p2_sq * (p1[0] - p3[0]) + p3_sq * (p2[0] - p1[0])) / denom;
+    let radius = (p1[0] - center_x).hypot(p1[1] - center_y);
+    if !radius.is_finite() || radius < 1e-9 {
         return None;
     }
-    Some((cx, cy, r))
+    Some((center_x, center_y, radius))
 }
 
 /// Max deviation of the sample points from the fitted circle.
@@ -150,25 +150,20 @@ pub fn detect_ring(
     if !has_lines {
         let ring_area = fit::area(dense).abs();
         let dominant = ring_area >= PRIMITIVE_MIN_DOMINANCE * layer_area.max(1.0);
-        if dominant && ring_area >= PRIMITIVE_MIN_AREA {
-            if let Some((cx, cy, rx, ry, theta)) = ellipse_fit(dense) {
-                // Reject degenerate sliver fits up front: an ellipse whose
-                // axes are a few px long or wildly unequal is a contour leak,
-                // not a designed shape.
-                if rx >= PRIMITIVE_MIN_RADIUS
-                    && ry >= PRIMITIVE_MIN_RADIUS
-                    && rx / ry <= PRIMITIVE_MAX_ASPECT
-                {
-                    if (rx - ry).abs() <= 0.02 * rx.max(ry) {
-                        let r = f64::midpoint(rx, ry);
-                        if ellipse_dev(dense, cx, cy, r, r, 0.0) < prim_tol {
-                            return Some(Shape::Circle { cx, cy, r });
-                        }
-                    }
-                    if ellipse_dev(dense, cx, cy, rx, ry, theta) < prim_tol {
-                        return Some(Shape::Ellipse { cx, cy, rx, ry });
-                    }
+        if dominant && ring_area >= PRIMITIVE_MIN_AREA
+            && let Some((cx, cy, rx, ry, theta)) = ellipse_fit(dense)
+            && rx >= PRIMITIVE_MIN_RADIUS
+            && ry >= PRIMITIVE_MIN_RADIUS
+            && rx / ry <= PRIMITIVE_MAX_ASPECT
+        {
+            if (rx - ry).abs() <= 0.02 * rx.max(ry) {
+                let r = f64::midpoint(rx, ry);
+                if ellipse_dev(dense, cx, cy, r, r, 0.0) < prim_tol {
+                    return Some(Shape::Circle { cx, cy, r });
                 }
+            }
+            if ellipse_dev(dense, cx, cy, rx, ry, theta) < prim_tol {
+                return Some(Shape::Ellipse { cx, cy, rx, ry });
             }
         }
         return None;

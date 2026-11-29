@@ -20,20 +20,20 @@ pub struct Mixture {
     pub t: Vec<f32>,
 }
 
-/// Squared distance from `p` to the segment `a–b`, plus the projection
+/// Squared distance from `point` to the segment `start`–`end`, plus the projection
 /// parameter in 0..=1. Also used by palette ghost pruning.
 #[must_use]
-pub fn seg_fit(p: V3, a: V3, b: V3) -> (f32, f32) {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+pub fn seg_fit(point: V3, start: V3, end: V3) -> (f32, f32) {
+    let ab = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+    let ap = [point[0] - start[0], point[1] - start[1], point[2] - start[2]];
     let den = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
     let t = if den < 1e-12 {
         0.0
     } else {
         ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / den).clamp(0.0, 1.0)
     };
-    let q = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
-    (d2(p, q), t)
+    let q = [start[0] + ab[0] * t, start[1] + ab[1] * t, start[2] + ab[2] * t];
+    (d2(point, q), t)
 }
 
 /// Builds the mixture model with **best-pair** selection (prototype §4.3).

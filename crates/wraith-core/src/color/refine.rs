@@ -120,17 +120,17 @@ pub fn refine_ring(
                     continue;
                 }
             };
-            for k in 1..=8 {
-                let t = f64::from(k) / 8.0;
-                let p = cubic_at(p_prev, c1, c2, p3, t);
-                let lx = p[0] - ox + 0.5;
-                let ly = p[1] - oy + 0.5;
-                let (v, g) = bilinear(field, spw, sph, lx, ly);
-                let r = v - 0.5;
-                c1[0] -= LR * r * g[0] * w1(t);
-                c1[1] -= LR * r * g[1] * w1(t);
-                c2[0] -= LR * r * g[0] * w2(t);
-                c2[1] -= LR * r * g[1] * w2(t);
+            for step in 1..=8 {
+                let param = f64::from(step) / 8.0;
+                let point = cubic_at(p_prev, c1, c2, p3, param);
+                let lx = point[0] - ox + 0.5;
+                let ly = point[1] - oy + 0.5;
+                let (value, grad) = bilinear(field, spw, sph, lx, ly);
+                let residual_val = value - 0.5;
+                c1[0] -= LR * residual_val * grad[0] * w1(param);
+                c1[1] -= LR * residual_val * grad[1] * w1(param);
+                c2[0] -= LR * residual_val * grad[0] * w2(param);
+                c2[1] -= LR * residual_val * grad[1] * w2(param);
             }
             *seg = Seg::Cubic(c1, c2, p3);
             p_prev = p3;

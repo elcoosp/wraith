@@ -139,42 +139,42 @@ fn luma(px: &[u8]) -> f64 {
 }
 
 /// Flat-window SSIM over luma (8×8 windows, C1/C2 from the standard paper).
-fn ssim_luma(a: &[u8], b: &[u8], channels: usize) -> f64 {
-    let n = a.len() / channels;
-    let w = (n as f64).sqrt().floor() as usize;
-    let win = 8_usize;
-    if w < win {
+fn ssim_luma(image_a: &[u8], image_b: &[u8], channels: usize) -> f64 {
+    let pixel_count = image_a.len() / channels;
+    let width = (pixel_count as f64).sqrt().floor() as usize;
+    let window_size = 8_usize;
+    if width < window_size {
         return 1.0;
     }
     let c1 = (0.01 * 255.0) * (0.01 * 255.0);
     let c2 = (0.03 * 255.0) * (0.03 * 255.0);
     let mut total = 0.0_f64;
     let mut count = 0.0_f64;
-    for wy in (0..=(w - win)).step_by(win / 2) {
-        for wx in (0..=(w - win)).step_by(win / 2) {
-            let (mut ma, mut mb, mut maa, mut mbb, mut mab) = (0.0, 0.0, 0.0, 0.0, 0.0);
-            let mut k = 0.0_f64;
-            for y in wy..wy + win {
-                for x in wx..wx + win {
-                    let i = y * w + x;
-                    let la = luma(&a[i * channels..i * channels + 3]);
-                    let lb = luma(&b[i * 3..i * 3 + 3]);
-                    ma += la;
-                    mb += lb;
-                    maa += la * la;
-                    mbb += lb * lb;
-                    mab += la * lb;
-                    k += 1.0;
+    for win_y in (0..=(width - window_size)).step_by(window_size / 2) {
+        for win_x in (0..=(width - window_size)).step_by(window_size / 2) {
+            let (mut m_a, mut m_b, mut aa, mut bb, mut mean_ab) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            let mut pixel_count_f64 = 0.0_f64;
+            for y in win_y..win_y + window_size {
+                for x in win_x..win_x + window_size {
+                    let idx = y * width + x;
+                    let luma_a = luma(&image_a[idx * channels..idx * channels + 3]);
+                    let luma_b = luma(&image_b[idx * 3..idx * 3 + 3]);
+                    m_a += luma_a;
+                    m_b += luma_b;
+                    aa += luma_a * luma_a;
+                    bb += luma_b * luma_b;
+                    mean_ab += luma_a * luma_b;
+                    pixel_count_f64 += 1.0;
                 }
             }
-            let (va, vb, cov) = (
-                maa / k - (ma / k) * (ma / k),
-                mbb / k - (mb / k) * (mb / k),
-                mab / k - (ma / k) * (mb / k),
+            let (var_a, var_b, cov) = (
+                aa / pixel_count_f64 - (m_a / pixel_count_f64) * (m_a / pixel_count_f64),
+                bb / pixel_count_f64 - (m_b / pixel_count_f64) * (m_b / pixel_count_f64),
+                mean_ab / pixel_count_f64 - (m_a / pixel_count_f64) * (m_b / pixel_count_f64),
             );
-            let s = ((2.0 * (ma / k) * (mb / k) + c1) * (2.0 * cov + c2))
-                / (((ma / k) * (ma / k) + (mb / k) * (mb / k) + c1) * (va + vb + c2));
-            total += s;
+            let ssim = ((2.0 * (m_a / pixel_count_f64) * (m_b / pixel_count_f64) + c1) * (2.0 * cov + c2))
+                / (((m_a / pixel_count_f64) * (m_a / pixel_count_f64) + (m_b / pixel_count_f64) * (m_b / pixel_count_f64) + c1) * (var_a + var_b + c2));
+            total += ssim;
             count += 1.0;
         }
     }
@@ -187,86 +187,86 @@ fn ssim_luma(a: &[u8], b: &[u8], channels: usize) -> f64 {
 /// placement offset also produces thin high-error runs, but its band colour
 /// equals one neighbour's (the band *is* a shifted copy of that side), so
 /// the spike test keeps the metric specific to real gaps.
-fn seam_score(a: &[u8], b: &[u8], channels: usize) -> f64 {
-    let n = a.len() / channels;
-    let w = (n as f64).sqrt().round() as usize;
-    if w == 0 {
+fn seam_score(image_a: &[u8], image_b: &[u8], channels: usize) -> f64 {
+    let pixel_count = image_a.len() / channels;
+    let width = (pixel_count as f64).sqrt().round() as usize;
+    if width == 0 {
         return 0.0;
     }
-    let h = n / w;
-    let err = |i: usize| -> bool {
-        (0..3).any(|c| {
-            i16::from(a[i * channels + c]) - i16::from(b[i * 3 + c]) > 40
-                || i16::from(b[i * 3 + c]) - i16::from(a[i * channels + c]) > 40
+    let height = pixel_count / width;
+    let is_error = |idx: usize| -> bool {
+        (0..3).any(|ch| {
+            i16::from(image_a[idx * channels + ch]) - i16::from(image_b[idx * 3 + ch]) > 40
+                || i16::from(image_b[idx * 3 + ch]) - i16::from(image_a[idx * channels + ch]) > 40
         })
     };
     let mut seam_pixels = 0_u64;
     let mut bad_pixels = 0_u64;
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            if !err(i) {
+    for y in 0..height {
+        for x in 0..width {
+            let idx = y * width + x;
+            if !is_error(idx) {
                 continue;
             }
             bad_pixels += 1;
             // Thin run: high error here but clean above AND below (or left
             // and right) within 3 px — a line, not a region.
-            let v_clean = (0..4).all(|k| {
-                let (yu, yd) = (y.checked_sub(k + 1), y + k + 1);
-                (yu.is_none_or(|yy| !err(yy * w + x))) && (yd >= h || !err(yd * w + x))
+            let vertical_clean = (0..4).all(|k| {
+                let (y_up, y_down) = (y.checked_sub(k + 1), y + k + 1);
+                (y_up.is_none_or(|yy| !is_error(yy * width + x))) && (y_down >= height || !is_error(y_down * width + x))
             });
-            let h_clean = (0..4).all(|k| {
-                let (xl, xr) = (x.checked_sub(k + 1), x + k + 1);
-                (xl.is_none_or(|xx| !err(y * w + xx))) && (xr >= w || !err(y * w + xr))
+            let horizontal_clean = (0..4).all(|k| {
+                let (x_left, x_right) = (x.checked_sub(k + 1), x + k + 1);
+                (x_left.is_none_or(|xx| !is_error(y * width + xx))) && (x_right >= width || !is_error(y * width + x_right))
             });
-            if !(v_clean || h_clean) {
+            if !(vertical_clean || horizontal_clean) {
                 continue;
             }
             // Spike test on the clean axis: a trapping gap leaks the
             // *under-layer* colour, which matches neither clean neighbour;
             // a boundary-placement offset blends into one side, so its band
             // colour equals that neighbour's and is not counted.
-            let c = [
-                f64::from(b[i * 3]),
-                f64::from(b[i * 3 + 1]),
-                f64::from(b[i * 3 + 2]),
+            let pixel_color = [
+                f64::from(image_b[idx * 3]),
+                f64::from(image_b[idx * 3 + 1]),
+                f64::from(image_b[idx * 3 + 2]),
             ];
             let dist = |q: [f64; 3]| -> f64 {
-                (0..3).map(|k| (c[k] - q[k]).abs()).fold(0.0_f64, f64::max)
+                (0..3).map(|k| (pixel_color[k] - q[k]).abs()).fold(0.0_f64, f64::max)
             };
-            let nb = |q: Option<usize>| -> Option<[f64; 3]> {
+            let neighbor_b = |q: Option<usize>| -> Option<[f64; 3]> {
                 q.map(|j| {
                     [
-                        f64::from(b[j * 3]),
-                        f64::from(b[j * 3 + 1]),
-                        f64::from(b[j * 3 + 2]),
+                        f64::from(image_b[j * 3]),
+                        f64::from(image_b[j * 3 + 1]),
+                        f64::from(image_b[j * 3 + 2]),
                     ]
                 })
             };
-            let (d1, d2) = if v_clean {
-                let (u, d) = (
-                    y.checked_sub(1).map(|yy| yy * w + x),
-                    (y + 1 < h).then(|| (y + 1) * w + x),
+            let (dist1, dist2) = if vertical_clean {
+                let (up, down) = (
+                    y.checked_sub(1).map(|yy| yy * width + x),
+                    (y + 1 < height).then(|| (y + 1) * width + x),
                 );
-                match (nb(u), nb(d)) {
+                match (neighbor_b(up), neighbor_b(down)) {
                     (Some(u), Some(d)) => (dist(u), dist(d)),
                     (Some(u), None) => (dist(u), f64::MAX),
                     (None, Some(d)) => (dist(d), f64::MAX),
                     (None, None) => (f64::MAX, f64::MAX),
                 }
             } else {
-                let (l, r) = (
-                    x.checked_sub(1).map(|xx| y * w + xx),
-                    (x + 1 < w).then(|| y * w + x + 1),
+                let (left, right) = (
+                    x.checked_sub(1).map(|xx| y * width + xx),
+                    (x + 1 < width).then(|| y * width + x + 1),
                 );
-                match (nb(l), nb(r)) {
+                match (neighbor_b(left), neighbor_b(right)) {
                     (Some(l), Some(r)) => (dist(l), dist(r)),
                     (Some(l), None) => (dist(l), f64::MAX),
                     (None, Some(r)) => (dist(r), f64::MAX),
                     (None, None) => (f64::MAX, f64::MAX),
                 }
             };
-            if d1 > 15.0 && d2 > 15.0 {
+            if dist1 > 15.0 && dist2 > 15.0 {
                 seam_pixels += 1;
             }
         }
@@ -274,7 +274,7 @@ fn seam_score(a: &[u8], b: &[u8], channels: usize) -> f64 {
     if bad_pixels == 0 {
         return 0.0;
     }
-    seam_pixels as f64 / n as f64
+    seam_pixels as f64 / pixel_count as f64
 }
 
 #[cfg(test)]
@@ -338,5 +338,140 @@ mod tests {
         assert!(m_close.rmse < m_far.rmse);
         assert!(m_close.bad_frac < f64::EPSILON && (m_far.bad_frac - 1.0).abs() < f64::EPSILON);
         assert!(m_close.delta_e_mean < m_far.delta_e_mean);
+    }
+
+    #[test]
+    fn compare_same_pixel_count() {
+        // compare() asserts equal total byte length, so use same channels for both
+        // or ensure pixel count * channels matches
+        let a = vec![128_u8; 32 * 32 * 3];
+        let b = vec![120_u8; 32 * 32 * 3];
+        let m = compare(&a, &b, 3);
+        assert!(m.rmse >= 0.0);
+    }
+
+    #[test]
+    fn ssim_luma_small_image_returns_one() {
+        // Image smaller than window_size (8x8) should return 1.0
+        let a = vec![128_u8; 4 * 4 * 3];
+        let b = vec![120_u8; 4 * 4 * 3];
+        let ssim = ssim_luma(&a, &b, 3);
+        assert!((ssim - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn seam_score_empty_image() {
+        let a = vec![];
+        let b = vec![];
+        let seam = seam_score(&a, &b, 3);
+        assert_eq!(seam, 0.0);
+    }
+
+    #[test]
+    fn seam_score_no_bad_pixels() {
+        // Identical images - no errors
+        let a = vec![128_u8; 16 * 16 * 3];
+        let b = vec![128_u8; 16 * 16 * 3];
+        let seam = seam_score(&a, &b, 3);
+        assert_eq!(seam, 0.0);
+    }
+
+    #[test]
+    fn seam_score_region_not_a_seam() {
+        // A solid region of errors is not a seam (needs thin run)
+        let (w, h) = (16usize, 16usize);
+        let reference = vec![255_u8; w * h * 3];
+        let mut output = reference.clone();
+        for y in 0..h / 2 {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                output[i] = 200;
+            }
+        }
+        let seam = seam_score(&reference, &output, 3);
+        assert_eq!(seam, 0.0, "solid region is not a seam");
+    }
+
+    #[test]
+    fn seam_score_vertical_thin_line() {
+        // Vertical thin line of errors (1px wide)
+        let (w, h) = (16usize, 16usize);
+        let reference = vec![255_u8; w * h * 3];
+        let mut output = reference.clone();
+        for y in 0..h {
+            let i = (y * w + 8) * 3;
+            output[i] = 200;
+        }
+        let seam = seam_score(&reference, &output, 3);
+        assert!(seam > 0.0, "vertical thin line must register as seam");
+    }
+
+    #[test]
+    fn seam_score_bad_pixels_divisor() {
+        // seam_frac is seam_pixels / total_pixels, not seam_pixels / bad_pixels
+        let (w, h) = (16usize, 16usize);
+        let reference = vec![255_u8; w * h * 3];
+        let mut output = reference.clone();
+        for x in 0..w {
+            let i = (8 * w + x) * 3;
+            output[i] = 200;
+        }
+        let seam = seam_score(&reference, &output, 3);
+        // 16 seam pixels / 256 total = 0.0625
+        assert!((seam - 16.0 / 256.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn delta_e_identical_colors() {
+        let a = [128_u8, 128, 128];
+        let b = [128_u8, 128, 128];
+        let de = delta_e(&a, &b);
+        assert!(de < 1e-9);
+    }
+
+    #[test]
+    fn delta_e_different_colors() {
+        let a = [255_u8, 0, 0];
+        let b = [0_u8, 255, 0];
+        let de = delta_e(&a, &b);
+        assert!(de > 0.0);
+    }
+
+    #[test]
+    fn composite_on_white_rgb_fully_transparent() {
+        // Fully transparent (alpha=0) over white -> white
+        let rgba = [100, 150, 200, 0];
+        let rgb = composite_on_white_rgb(&rgba);
+        assert_eq!(rgb, vec![255, 255, 255]);
+    }
+
+    #[test]
+    fn composite_on_white_rgb_partial_alpha() {
+        // Alpha=128, color=0 -> 127/128
+        let rgba = [0, 0, 0, 128];
+        let rgb = composite_on_white_rgb(&rgba);
+        assert!(rgb.iter().all(|&c| (127..=128).contains(&c)));
+    }
+
+    #[test]
+    fn composite_on_white_rgb_multiple_pixels() {
+        let rgba = [
+            255, 0, 0, 255,   // opaque red -> red
+            0, 255, 0, 128,   // semi-transparent green over white -> (0+127, 255+127, 0+127) = (127, 255, 127)
+            0, 0, 255, 0,     // transparent blue -> (255, 255, 255)
+        ];
+        let rgb = composite_on_white_rgb(&rgba);
+        // First pixel: opaque red
+        assert_eq!(rgb[0], 255);
+        assert_eq!(rgb[1], 0);
+        assert_eq!(rgb[2], 0);
+        // Second pixel: semi-transparent green over white
+        assert_eq!(rgb[3], 127);
+        assert_eq!(rgb[4], 255);
+        assert_eq!(rgb[5], 127);
+        // Third pixel: transparent blue = white
+        assert_eq!(rgb[6], 255);
+        assert_eq!(rgb[7], 255);
+        assert_eq!(rgb[8], 255);
     }
 }

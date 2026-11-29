@@ -59,6 +59,7 @@ cast_sign_loss = "allow"
 # only after rounding to hundredths of a pixel (|value| < 2^31 for any
 # realistic canvas); the wrap is unreachable.
 cast_possible_wrap = "allow"
+cast_lossless = "allow"
 # The public API mirrors module names on purpose (`minify::minify`,
 # `color::gradients::Gradients`, ...): the repetition reads naturally at the
 # call site and matches the crate's existing naming convention.

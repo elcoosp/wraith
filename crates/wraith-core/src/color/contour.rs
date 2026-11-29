@@ -77,6 +77,74 @@ pub fn contours_with_iso(
         |x: usize, y: usize| u32::try_from(2 * (y * width + x) + 1).expect("id fits in u32");
     next_edges.clear();
     next_edges.resize(2 * width * height, u32::MAX);
+    build_edge_graph(field, width, height, next_edges, active, iso_level, horiz_id, vert_id);
+    let pt = |id: u32| -> P {
+        let i = usize::try_from(id >> 1).expect("id fits in usize");
+        let (px, py) = (i % width, i / width);
+        let (v0, v1, horiz) = if id & 1 == 0 {
+            (field[i], field[i + 1], true)
+        } else {
+            (field[i], field[i + width], false)
+        };
+        let den = v1 - v0;
+        let t = if den.abs() < 1e-9 {
+            0.5_f64
+        } else {
+            f64::from(((iso_level - v0) / den).clamp(0.0, 1.0))
+        };
+        // padded lattice point (px,py) ↔ pixel centre (px-1+0.5, py-1+0.5)
+        // Image dimensions fit in u32, so cast to u32 first then f64 is exact
+        let x_f64 = f64::from(u32::try_from(px).expect("px fits in u32"));
+        let y_f64 = f64::from(u32::try_from(py).expect("py fits in u32"));
+        if horiz {
+            [x_f64 + t - 0.5, y_f64 - 0.5]
+        } else {
+            [x_f64 - 0.5, y_f64 + t - 0.5]
+        }
+    };
+    // Chain walks start from every unvisited edge inside the active tiles.
+    let mut out = Vec::new();
+    for span in active {
+        let y_lo = span.y0 * TILE;
+        let y_hi = (span.y1 * TILE).min(height);
+        let x_lo = span.x0 * TILE;
+        let x_hi = (span.x1 * TILE).min(width);
+        for y in y_lo..y_hi {
+            for x in x_lo..x_hi {
+                for s in [horiz_id(x, y), vert_id(x, y)] {
+                    if next_edges[usize::try_from(s).expect("s fits in usize")] == u32::MAX {
+                        continue;
+                    }
+                    let mut ring = Vec::new();
+                    let mut cur = s;
+                    loop {
+                        ring.push(pt(cur));
+                        let n = next_edges[usize::try_from(cur).expect("cur fits in usize")];
+                        next_edges[usize::try_from(cur).expect("cur fits in usize")] = u32::MAX;
+                        cur = n;
+                        if cur == s || cur == u32::MAX {
+                            break;
+                        }
+                    }
+                    out.push(ring);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Builds the edge graph for marching squares contour tracing.
+fn build_edge_graph(
+    field: &[f32],
+    width: usize,
+    height: usize,
+    next_edges: &mut [u32],
+    active: &[TileSpan],
+    iso_level: f32,
+    horiz_id: impl Fn(usize, usize) -> u32,
+    vert_id: impl Fn(usize, usize) -> u32,
+) {
     for span in active {
         for y in span.y0 * TILE..((span.y1 * TILE).min(height - 1)) {
             for x in span.x0 * TILE..((span.x1 * TILE).min(width - 1)) {
@@ -100,7 +168,7 @@ pub fn contours_with_iso(
                     vert_id(x + 1, y),
                 );
                 let mut seg = |from: u32, to: u32| {
-                    next_edges[usize::try_from(from).expect("from fits in usize")] = to
+                    next_edges[usize::try_from(from).expect("from fits in usize")] = to;
                 };
                 match case {
                     1 => seg(l, t),
@@ -138,57 +206,6 @@ pub fn contours_with_iso(
             }
         }
     }
-    let pt = |id: u32| -> P {
-        let i = usize::try_from(id >> 1).expect("id fits in usize");
-        let (px, py) = (i % width, i / width);
-        let (v0, v1, horiz) = if id & 1 == 0 {
-            (field[i], field[i + 1], true)
-        } else {
-            (field[i], field[i + width], false)
-        };
-        let den = v1 - v0;
-        let t = if den.abs() < 1e-9 {
-            0.5_f64
-        } else {
-            f64::from(((iso_level - v0) / den).clamp(0.0, 1.0))
-        };
-        // padded lattice point (px,py) ↔ pixel centre (px-1+0.5, py-1+0.5)
-        if horiz {
-            [px as f64 + t - 0.5, py as f64 - 0.5]
-        } else {
-            [px as f64 - 0.5, py as f64 + t - 0.5]
-        }
-    };
-    // Chain walks start from every unvisited edge inside the active tiles.
-    let mut out = Vec::new();
-    for span in active {
-        let y_lo = span.y0 * TILE;
-        let y_hi = (span.y1 * TILE).min(height);
-        let x_lo = span.x0 * TILE;
-        let x_hi = (span.x1 * TILE).min(width);
-        for y in y_lo..y_hi {
-            for x in x_lo..x_hi {
-                for s in [horiz_id(x, y), vert_id(x, y)] {
-                    if next_edges[usize::try_from(s).expect("s fits in usize")] == u32::MAX {
-                        continue;
-                    }
-                    let mut ring = Vec::new();
-                    let mut cur = s;
-                    loop {
-                        ring.push(pt(cur));
-                        let n = next_edges[usize::try_from(cur).expect("cur fits in usize")];
-                        next_edges[usize::try_from(cur).expect("cur fits in usize")] = u32::MAX;
-                        cur = n;
-                        if cur == s || cur == u32::MAX {
-                            break;
-                        }
-                    }
-                    out.push(ring);
-                }
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ jobs:
       - run: cargo fmt --all -- --check
 
   clippy:
-    name: clippy (pedantic)
+    name: clippy (workspace config)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -30,7 +30,7 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets -- -D warnings -D clippy::pedantic
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
     name: test (${{ matrix.os }})

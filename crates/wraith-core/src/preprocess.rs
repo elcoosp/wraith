@@ -259,11 +259,11 @@ fn flood_remove_background(
             for c in 0..3 {
                 let diff_srgb = (f32::from(rgb[c]) - f32::from(fg[c])).abs();
                 if diff_srgb > 20.0 {
-                    let l_bg = to_lin(rgb[c]);
-                    let l_fg = to_lin(fg[c]);
-                    let l_obs = to_lin(obs[c]);
-                    let diff = l_bg - l_fg;
-                    num += (l_bg - l_obs) * diff;
+                    let linear_background = to_lin(rgb[c]);
+                    let linear_foreground = to_lin(fg[c]);
+                    let linear_observed = to_lin(obs[c]);
+                    let diff = linear_background - linear_foreground;
+                    num += (linear_background - linear_observed) * diff;
                     den += diff * diff;
                 }
             }

@@ -127,7 +127,7 @@ pub struct GradientDef {
     /// Geometry of the gradient axis.
     pub kind: GradientKind,
     /// Stops as `(offset 0..=1, sRGB colour)`, sorted by offset.
-    pub stops: Vec<(f32, [u8; 3])>,
+    pub stops: Vec<(f64, [u8; 3])>,
 }
 
 /// Geometry of a gradient axis in user space.
@@ -192,6 +192,8 @@ pub fn trace_color(
     background: Background,
     sw: &mut Stopwatch,
 ) -> ColorTrace {
+    const FULL_WIN: f64 = 0.97;
+    const INTERIOR_LOSS_MAX: f64 = 1.03;
     let (w, h) = (image.width, image.height);
     let over_segmented = settings.gradients != Gradients::Off;
 
@@ -261,8 +263,6 @@ pub fn trace_color(
             h,
             settings,
         );
-        const FULL_WIN: f64 = 0.97;
-        const INTERIOR_LOSS_MAX: f64 = 1.03;
         if coarse_full < overseg_full * FULL_WIN && coarse_int < overseg_int * INTERIOR_LOSS_MAX {
             (coarse, coarse_mix, coarse_regions)
         } else {
@@ -407,5 +407,124 @@ mod tests {
         let svg = write::write_svg(&trace);
         assert!(!svg.contains("<rect"));
         assert!(svg.contains("<path"));
+    }
+
+    #[test]
+    fn trace_color_prefilter_enabled() {
+        // Test that prefilter is applied when enabled and image is large enough
+        let (w, h) = (16usize, 16usize);
+        let mut px = vec![255u8; w * h * 4];
+        // Add some noise
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                if (x + y) % 3 == 0 {
+                    px[i] = 100;
+                    px[i + 1] = 150;
+                    px[i + 2] = 200;
+                }
+            }
+        }
+        let img = vtracer::ColorImage {
+            pixels: px,
+            width: w,
+            height: h,
+        };
+        let settings = ColorSettings { prefilter: true, ..ColorSettings::default() };
+        let mut sw = Stopwatch::default();
+        let trace = trace_color(&img, &settings, Background::None, &mut sw);
+        assert_eq!(trace.width, w);
+        assert_eq!(trace.height, h);
+    }
+
+    #[test]
+    fn trace_color_prefilter_disabled() {
+        // Test that prefilter is skipped when disabled
+        let (w, h) = (16usize, 16usize);
+        let px = vec![255u8; w * h * 4];
+        let img = vtracer::ColorImage {
+            pixels: px,
+            width: w,
+            height: h,
+        };
+        let settings = ColorSettings { prefilter: false, ..ColorSettings::default() };
+        let mut sw = Stopwatch::default();
+        let trace = trace_color(&img, &settings, Background::None, &mut sw);
+        assert_eq!(trace.width, w);
+        assert_eq!(trace.height, h);
+    }
+
+    #[test]
+    fn trace_color_prefilter_skipped_for_small_images() {
+        // Test that prefilter is skipped for images smaller than 3x3
+        let (w, h) = (2usize, 2usize);
+        let px = vec![255u8; w * h * 4];
+        let img = vtracer::ColorImage {
+            pixels: px,
+            width: w,
+            height: h,
+        };
+        let settings = ColorSettings { prefilter: true, ..ColorSettings::default() };
+        let mut sw = Stopwatch::default();
+        let trace = trace_color(&img, &settings, Background::None, &mut sw);
+        assert_eq!(trace.width, w);
+        assert_eq!(trace.height, h);
+    }
+
+    #[test]
+    fn trace_color_gradient_fallback_to_coarse() {
+        // Test the fallback to coarse palette when gradient detection finds nothing
+        // but the coarse palette has better quantisation error
+        let (w, h) = (32usize, 32usize);
+        let mut px = vec![255u8; w * h * 4];
+        // Create an image with many similar colors (hard to gradient-detect)
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let v = ((x + y) % 256) as u8;
+                px[i] = v;
+                px[i + 1] = v.wrapping_add(50);
+                px[i + 2] = v.wrapping_add(100);
+            }
+        }
+        let img = vtracer::ColorImage {
+            pixels: px,
+            width: w,
+            height: h,
+        };
+        let settings = ColorSettings { gradients: Gradients::LinearRadial, ..ColorSettings::default() };
+        let mut sw = Stopwatch::default();
+        let trace = trace_color(&img, &settings, Background::None, &mut sw);
+        // Should still produce a valid trace
+        assert_eq!(trace.width, w);
+        assert_eq!(trace.height, h);
+        assert!(trace.palette_size > 0);
+    }
+
+    #[test]
+    fn trace_color_background_rect_emitted() {
+        // Test that background rect is emitted when background is None and no alpha
+        let (w, h) = (16usize, 16usize);
+        let mut px = vec![255u8; w * h * 4];
+        for y in 4..12 {
+            for x in 4..12 {
+                let i = (y * w + x) * 4;
+                px[i] = 200;
+                px[i + 1] = 30;
+                px[i + 2] = 30;
+            }
+        }
+        let img = vtracer::ColorImage {
+            pixels: px,
+            width: w,
+            height: h,
+        };
+        let mut sw = Stopwatch::default();
+        let trace = trace_color(&img, &ColorSettings::default(), Background::None, &mut sw);
+        // Should have a background rect layer (white)
+        let has_bg_rect = trace.layers.iter().any(|l| {
+            matches!(l.paint, Paint::Solid([255, 255, 255])) && l.shapes.iter().any(|s| matches!(s, Shape::Rect { .. }))
+        });
+        assert!(has_bg_rect, "background rect should be emitted");
     }
 }

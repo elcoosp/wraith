@@ -20,29 +20,29 @@ fn hund(v: f64) -> i64 {
 }
 
 /// Appends an integer-hundredths number, with a separator when required.
-fn fmt_h(v: i64, s: &mut String) {
-    let (neg, a) = (v < 0, v.abs());
-    let (i, f) = (a / 100, a % 100);
-    let mut t = String::new();
-    if neg {
-        t.push('-');
+fn fmt_h(value: i64, s: &mut String) {
+    let (is_negative, abs_val) = (value < 0, value.abs());
+    let (int_part, frac_part) = (abs_val / 100, abs_val % 100);
+    let mut temp = String::new();
+    if is_negative {
+        temp.push('-');
     }
-    if i > 0 || f == 0 {
-        let _ = write!(t, "{i}");
+    if int_part > 0 || frac_part == 0 {
+        let _ = write!(temp, "{int_part}");
     }
-    if f != 0 {
-        if f % 10 == 0 {
-            let _ = write!(t, ".{}", f / 10);
+    if frac_part != 0 {
+        if frac_part % 10 == 0 {
+            let _ = write!(temp, ".{}", frac_part / 10);
         } else {
-            let _ = write!(t, ".{f:02}");
+            let _ = write!(temp, ".{frac_part:02}");
         }
     }
     // A separator is needed before any non-negative number that follows a
     // digit or '.'; negatives carry their own separator.
-    if !neg && matches!(s.chars().last(), Some(c) if c.is_ascii_digit() || c == '.') {
+    if !is_negative && matches!(s.chars().last(), Some(c) if c.is_ascii_digit() || c == '.') {
         s.push(' ');
     }
-    s.push_str(&t);
+    s.push_str(&temp);
 }
 
 /// Current absolute rounded position while writing one path element.
@@ -236,7 +236,7 @@ fn write_gradient(out: &mut String, idx: usize, g: &GradientDef) {
         let _ = write!(
             out,
             "<stop offset=\"{}\" stop-color=\"#{:02x}{:02x}{:02x}\"/>",
-            num(f64::from(*offset)),
+            num(*offset),
             c[0],
             c[1],
             c[2]
@@ -520,5 +520,294 @@ mod tests {
         }]);
         let svg = write_svg(&t);
         assert!(svg.contains("a10 10 0 0 1"), "arc command present: {svg}");
+    }
+
+    #[test]
+    fn trim_viewbox_enabled_with_bounds() {
+        // Test trim_viewbox = true with actual content
+        let t = trace(vec![ColorLayer {
+            paint: Paint::Solid([255, 0, 0]),
+            shapes: vec![Shape::Rect {
+                x: 10.0,
+                y: 20.0,
+                w: 30.0,
+                h: 40.0,
+                r: 0.0,
+            }],
+        }]);
+        let svg = write_svg_with_options(&t, true);
+        // ViewBox should be trimmed to content bounds
+        assert!(svg.contains("viewBox=\"10 20 30 40\"") || svg.contains("viewBox=\"10 20 30 40\""));
+    }
+
+    #[test]
+    fn trim_viewbox_enabled_empty_trace() {
+        // Test trim_viewbox = true with empty trace (no shapes)
+        let t = trace(vec![]);
+        let svg = write_svg_with_options(&t, true);
+        // Should fall back to full canvas size
+        assert!(svg.contains("viewBox=\"0 0 16 16\""));
+    }
+
+    #[test]
+    fn trim_viewbox_disabled() {
+        // Test trim_viewbox = false uses full canvas
+        let t = trace(vec![ColorLayer {
+            paint: Paint::Solid([255, 0, 0]),
+            shapes: vec![Shape::Rect {
+                x: 10.0,
+                y: 20.0,
+                w: 30.0,
+                h: 40.0,
+                r: 0.0,
+            }],
+        }]);
+        let svg = write_svg_with_options(&t, false);
+        assert!(svg.contains("viewBox=\"0 0 16 16\""));
+    }
+
+    #[test]
+    fn rect_with_rounded_corners() {
+        let t = trace(vec![ColorLayer {
+            paint: Paint::Solid([100, 100, 100]),
+            shapes: vec![Shape::Rect {
+                x: 1.0,
+                y: 2.0,
+                w: 10.0,
+                h: 5.0,
+                r: 2.0,
+            }],
+        }]);
+        let svg = write_svg(&t);
+        assert!(svg.contains("rx=\"2\""));
+        assert!(svg.contains("x=\"1\" y=\"2\" width=\"10\" height=\"5\""));
+    }
+
+    #[test]
+    fn rect_without_rounded_corners() {
+        let t = trace(vec![ColorLayer {
+            paint: Paint::Solid([100, 100, 100]),
+            shapes: vec![Shape::Rect {
+                x: 1.0,
+                y: 2.0,
+                w: 10.0,
+                h: 5.0,
+                r: 0.0,
+            }],
+        }]);
+        let svg = write_svg(&t);
+        assert!(!svg.contains("rx="));
+        assert!(svg.contains("x=\"1\" y=\"2\" width=\"10\" height=\"5\""));
+    }
+
+    #[test]
+    fn multiple_layers_with_mixed_shapes() {
+        // Test layers with both path rings and primitives
+        let t = trace(vec![
+            ColorLayer {
+                paint: Paint::Solid([255, 0, 0]),
+                shapes: vec![Shape::Path {
+                    start: [0.0, 0.0],
+                    segs: vec![
+                        PathSeg::Line { p: [10.0, 0.0] },
+                        PathSeg::Line { p: [10.0, 10.0] },
+                        PathSeg::Line { p: [0.0, 10.0] },
+                    ],
+                }],
+            },
+            ColorLayer {
+                paint: Paint::Solid([0, 255, 0]),
+                shapes: vec![Shape::Circle { cx: 5.0, cy: 5.0, r: 2.0 }],
+            },
+        ]);
+        let svg = write_svg(&t);
+        // Both layers should be present
+        assert!(svg.contains("fill=\"#ff0000\""));
+        assert!(svg.contains("fill=\"#00ff00\""));
+        assert!(svg.contains("<path"));
+        assert!(svg.contains("<circle"));
+    }
+
+    #[test]
+    fn empty_layer_no_shapes() {
+        // Layer with no shapes should produce nothing for that layer
+        let t = trace(vec![
+            ColorLayer {
+                paint: Paint::Solid([255, 0, 0]),
+                shapes: vec![],
+            },
+            ColorLayer {
+                paint: Paint::Solid([0, 255, 0]),
+                shapes: vec![Shape::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 10.0,
+                    h: 10.0,
+                    r: 0.0,
+                }],
+            },
+        ]);
+        let svg = write_svg(&t);
+        // Only second layer should produce output
+        assert!(svg.contains("fill=\"#00ff00\""));
+    }
+
+    #[test]
+    fn gradient_radial_writing() {
+        let mut t = trace(vec![ColorLayer {
+            paint: Paint::Gradient(0),
+            shapes: vec![Shape::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 16.0,
+                h: 16.0,
+                r: 0.0,
+            }],
+        }]);
+        t.gradients = vec![GradientDef {
+            kind: GradientKind::Radial { cx: 8.0, cy: 8.0, r: 6.0 },
+            stops: vec![(0.0, [255, 0, 0]), (0.5, [0, 255, 0]), (1.0, [0, 0, 255])],
+        }];
+        let svg = write_svg(&t);
+        assert!(svg.contains("<radialGradient id=\"g0\""));
+        assert!(svg.contains("cx=\"8\" cy=\"8\" r=\"6\""));
+        assert!(svg.contains("stop-color=\"#ff0000\""));
+        assert!(svg.contains("stop-color=\"#00ff00\""));
+        assert!(svg.contains("stop-color=\"#0000ff\""));
+        assert!(svg.contains("</radialGradient>"));
+    }
+
+    #[test]
+    fn fmt_h_negative_number() {
+        let mut s = String::new();
+        fmt_h(-12345, &mut s); // -123.45
+        assert_eq!(s, "-123.45");
+    }
+
+    #[test]
+    fn fmt_h_zero_after_negative() {
+        let mut s = String::new();
+        fmt_h(-500, &mut s); // -5
+        fmt_h(0, &mut s); // 0 after negative - negative ends with digit, so separator added
+        assert_eq!(s, "-5 0");
+    }
+
+    #[test]
+    fn num_function_formatting() {
+        assert_eq!(num(123.456), "123.46");
+        assert_eq!(num(12.0), "12");
+        assert_eq!(num(1.05), "1.05");
+        assert_eq!(num(0.1), ".1");
+        assert_eq!(num(-5.5), "-5.5");
+    }
+
+    #[test]
+    fn trace_bounds_with_content() {
+        let t = ColorTrace {
+            width: 100,
+            height: 100,
+            layers: vec![ColorLayer {
+                paint: Paint::Solid([255, 0, 0]),
+                shapes: vec![Shape::Rect { x: 10.0, y: 20.0, w: 30.0, h: 40.0, r: 0.0 }],
+            }],
+            gradients: vec![],
+            palette_size: 2,
+        };
+        let bounds = trace_bounds(&t);
+        assert_eq!(bounds, Some((10.0, 20.0, 40.0, 60.0)));
+    }
+
+    #[test]
+    fn trace_bounds_empty() {
+        let t = ColorTrace {
+            width: 100,
+            height: 100,
+            layers: vec![],
+            gradients: vec![],
+            palette_size: 0,
+        };
+        let bounds = trace_bounds(&t);
+        assert_eq!(bounds, None);
+    }
+
+    #[test]
+    fn ellipse_bounds() {
+        let t = ColorTrace {
+            width: 100,
+            height: 100,
+            layers: vec![ColorLayer {
+                paint: Paint::Solid([255, 0, 0]),
+                shapes: vec![Shape::Ellipse { cx: 50.0, cy: 50.0, rx: 20.0, ry: 10.0 }],
+            }],
+            gradients: vec![],
+            palette_size: 2,
+        };
+        let bounds = trace_bounds(&t);
+        assert_eq!(bounds, Some((30.0, 40.0, 70.0, 60.0)));
+    }
+
+    #[test]
+    fn circle_bounds() {
+        let t = ColorTrace {
+            width: 100,
+            height: 100,
+            layers: vec![ColorLayer {
+                paint: Paint::Solid([255, 0, 0]),
+                shapes: vec![Shape::Circle { cx: 50.0, cy: 50.0, r: 20.0 }],
+            }],
+            gradients: vec![],
+            palette_size: 2,
+        };
+        let bounds = trace_bounds(&t);
+        assert_eq!(bounds, Some((30.0, 30.0, 70.0, 70.0)));
+    }
+
+    #[test]
+    fn path_bounds_with_cubic() {
+        let t = ColorTrace {
+            width: 100,
+            height: 100,
+            layers: vec![ColorLayer {
+                paint: Paint::Solid([255, 0, 0]),
+                shapes: vec![Shape::Path {
+                    start: [10.0, 10.0],
+                    segs: vec![PathSeg::Cubic {
+                        c1: [20.0, 15.0],
+                        c2: [30.0, 25.0],
+                        p: [40.0, 30.0],
+                    }],
+                }],
+            }],
+            gradients: vec![],
+            palette_size: 2,
+        };
+        let bounds = trace_bounds(&t);
+        assert_eq!(bounds, Some((10.0, 10.0, 40.0, 30.0)));
+    }
+
+    #[test]
+    fn path_bounds_with_arc() {
+        let t = ColorTrace {
+            width: 100,
+            height: 100,
+            layers: vec![ColorLayer {
+                paint: Paint::Solid([255, 0, 0]),
+                shapes: vec![Shape::Path {
+                    start: [10.0, 10.0],
+                    segs: vec![PathSeg::Arc {
+                        rx: 10.0,
+                        ry: 5.0,
+                        rot_deg: 0.0,
+                        large_arc: false,
+                        sweep: true,
+                        p: [20.0, 15.0],
+                    }],
+                }],
+            }],
+            gradients: vec![],
+            palette_size: 2,
+        };
+        let bounds = trace_bounds(&t);
+        assert_eq!(bounds, Some((10.0, 10.0, 20.0, 15.0)));
     }
 }
