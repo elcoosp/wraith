@@ -74,9 +74,47 @@ Sandbox: 2-core Linux x86_64, release build, generated fixtures (solid shapes on
 
 ## Installation
 
+### Prebuilt binaries
+
+Prebuilt `wraith` binaries and SHA-256 checksums are published on
+[GitHub Releases](https://github.com/elcoosp/wraith/releases) for macOS
+(Apple Silicon and Intel), Linux (x86_64 glibc and static musl, arm64) and
+Windows x86_64.
+
+```sh
+mkdir -p ~/.local/bin
+
+# macOS (Apple Silicon)
+curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-apple-darwin.tar.gz | tar -xz -C ~/.local/bin
+
+# macOS (Intel)
+curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-x86_64-apple-darwin.tar.gz | tar -xz -C ~/.local/bin
+
+# Linux x86_64 (glibc)
+curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C ~/.local/bin
+
+# Linux x86_64 (static musl)
+curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-x86_64-unknown-linux-musl.tar.gz | tar -xz -C ~/.local/bin
+
+# Linux arm64 (glibc)
+curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-unknown-linux-gnu.tar.gz | tar -xz -C ~/.local/bin
+```
+
+On Windows, download `wraith-x86_64-pc-windows-msvc.zip` from the
+[latest release](https://github.com/elcoosp/wraith/releases/latest) and put
+`wraith.exe` on your `PATH`.
+
+Each archive has a `.sha256` file published alongside it:
+
+```sh
+curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-apple-darwin.tar.gz.sha256 -o wraith.sha256
+sha256sum -c wraith.sha256   # shasum -a 256 -c wraith.sha256 on macOS
+```
+
+### From source
+
 ```sh
 cargo install --path crates/wraith   # from a checkout
-# or grab a prebuilt binary from GitHub Releases
 ```
 
 ## Usage
