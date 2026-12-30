@@ -104,11 +104,13 @@ On Windows, download `wraith-x86_64-pc-windows-msvc.zip` from the
 [latest release](https://github.com/elcoosp/wraith/releases/latest) and put
 `wraith.exe` on your `PATH`.
 
-Each archive has a `.sha256` file published alongside it:
+Each archive has a matching `.sha256` file published alongside it (named
+after the archive without its extension):
 
 ```sh
-curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-apple-darwin.tar.gz.sha256 -o wraith.sha256
-sha256sum -c wraith.sha256   # shasum -a 256 -c wraith.sha256 on macOS
+curl -sSfLO https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-apple-darwin.tar.gz
+curl -sSfLO https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-apple-darwin.sha256
+sha256sum -c wraith-aarch64-apple-darwin.sha256   # shasum -a 256 -c … on macOS
 ```
 
 ### From source
