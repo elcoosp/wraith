@@ -148,6 +148,7 @@ wraith completions bash >> ~/.bashrc
 | `--tolerance <px>` | `0.3` | Curve-fit error bound (Schneider tolerance) |
 | `--corner-angle <deg>` | `40` | Minimum turn recognised as a corner |
 | `--trap <px>` | `1` | Trapping underlay width (0 disables) |
+| `--no-edge-bands` | off | Disable midtone bridge bands along wide anti-aliased transitions |
 | `--merge <dOklab>` | `0.02` | Palette merge threshold |
 | `--min-area <px²>` | `2` | Speck filter floor |
 | `--gradients <off\|linear\|linear-radial>` | `linear-radial` | Gradient detection/fitting |

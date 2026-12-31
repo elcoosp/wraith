@@ -2983,7 +2983,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wraith"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap 4.6.7",
@@ -2996,7 +2996,7 @@ dependencies = [
 
 [[package]]
 name = "wraith-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "criterion",
  "image 0.25.10",
@@ -3012,7 +3012,7 @@ dependencies = [
 
 [[package]]
 name = "wraith-eval"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "image 0.25.10",
  "kurbo",

@@ -276,6 +276,10 @@ pub struct Cli {
     #[arg(long)]
     pub no_local_mixture: bool,
 
+    /// Disable midtone bridge bands along wide anti-aliased transitions.
+    #[arg(long)]
+    pub no_edge_bands: bool,
+
     /// Gradient detection/fitting: `off`, `linear` or `linear-radial`.
     #[arg(long, value_enum)]
     pub gradients: Option<GradientsArg>,
@@ -435,6 +439,9 @@ impl Cli {
         }
         if self.no_local_mixture {
             s.color.local_mixture = false;
+        }
+        if self.no_edge_bands {
+            s.color.edge_bands = false;
         }
         if let Some(g) = self.gradients {
             s.color.gradients = match g {
@@ -642,6 +649,14 @@ mod tests {
         assert!((over.tolerance_px - 0.5).abs() < 1e-6);
         // Preset gradients stay.
         assert_eq!(over.gradients, wraith_core::Gradients::Linear);
+    }
+
+    #[test]
+    fn no_edge_bands_flag_disables_bridge_bands() {
+        assert!(parse(&["a.png"]).settings().color.edge_bands);
+        let cli = parse(&["a.png", "--no-edge-bands"]);
+        assert!(cli.no_edge_bands);
+        assert!(!cli.settings().color.edge_bands);
     }
 
     #[test]

@@ -781,7 +781,8 @@ fn build_layers_supersampled(
     {
         out.push(first);
     }
-    if let Some(mut underlay) =
+    if underlay_enabled(settings, background_rect)
+        && let Some(mut underlay) =
         build_silhouette_underlay(pixels, regions, region_fills, width, height, tol, corner_rad, smooth)
     {
         if let Some(ink_r) = (0..num_regions).find(|&r| is_top_ink[r]) {
@@ -797,6 +798,12 @@ fn build_layers_supersampled(
         out.push(layer);
     }
     out
+}
+
+/// Trapping underlay is only emitted when trapping is enabled and no full-bleed
+/// background rect already covers the canvas silhouette.
+fn underlay_enabled(settings: &ColorSettings, background_rect: bool) -> bool {
+    settings.trap_px > 0.0 && !background_rect
 }
 
 pub(crate) fn build_layers(
@@ -1045,7 +1052,7 @@ pub(crate) fn build_layers(
     );
 
     let mut layers = Vec::new();
-    if let Some(underlay) = (!background_rect)
+    if let Some(underlay) = underlay_enabled(settings, background_rect)
         .then(|| {
             build_silhouette_underlay(
                 pixels,
@@ -2730,6 +2737,20 @@ mod tests {
             "edge_bands=false must not emit bridges"
         );
     }
+    /// Trapping underlay requires a positive trap width and no background rect.
+    #[test]
+    fn silhouette_underlay_requires_positive_trap() {
+        let on = ColorSettings::default();
+        assert!(underlay_enabled(&on, false));
+        assert!(!underlay_enabled(&on, true));
+        let off = ColorSettings {
+            trap_px: 0.0,
+            ..on
+        };
+        assert!(!underlay_enabled(&off, false));
+        assert!(!underlay_enabled(&off, true));
+    }
+
     #[test]
     fn supersampled_path_produces_layers() {
         // Use supersample=2 to trigger the supersampled path
