@@ -1,87 +1,85 @@
 <div align="center">
-  <img src="docs/logo.png" alt="Wraith Logo" width="300"/>
+  <img src="https://cdn.jsdelivr.net/gh/elcoosp/wraith@main/docs/logo.png" alt="Wraith Logo" width="300"/>
   <p>
-    <strong>Raster in. Wraith out.</strong><br/>
-    Blazing-fast PNG → optimised SVG. Sub-pixel geometric colour engine, gradient fitting and alpha-safe backgrounds — with per-stage timings.
+    <strong>A PNG-to-SVG tracer that fits sub-pixel Bézier geometry and gradients — 1.6–3.5× lower reconstruction error than vtracer on the 512² benchmark fixtures.</strong><br/>
+    Wraith converts raster PNGs into small, clean, optimised SVG in memory: a geometric colour engine for logos, icons and illustrations, plus a black-and-white threshold mode. It ships as one CLI binary with prebuilt releases for macOS, Linux and Windows, and exposes the same pipeline as a Rust library.
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Rust-1.98.1%2B%20%7C%202024-000000?style=flat-square&logo=rust" alt="Rust"/>
-    <img src="https://img.shields.io/badge/License-MIT%2FApache--2.0-blue?style=flat-square" alt="License MIT/Apache-2.0"/>
-    <img src="https://img.shields.io/badge/Build-Passing-brightgreen?style=flat-square&logo=githubactions" alt="Build"/>
-    <img src="https://img.shields.io/badge/Coverage-100%25-brightgreen?style=flat-square" alt="Coverage"/>
-    <img src="https://img.shields.io/badge/Pipeline-In--Memory-FF4500?style=flat-square" alt="In-Memory Pipeline"/>
-    <img src="https://img.shields.io/badge/Tracer-vtracer-6A0DAD?style=flat-square" alt="vtracer"/>
-    <img src="https://img.shields.io/badge/Minifier-OXVG-007ACC?style=flat-square" alt="OXVG"/>
-    <img src="https://img.shields.io/badge/Parallel-Rayon-228B22?style=flat-square" alt="Rayon"/>
+    <a href="https://github.com/elcoosp/wraith/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/elcoosp/wraith/ci.yml?style=flat-square&label=ci" alt="CI status"/></a>
+    <a href="https://github.com/elcoosp/wraith/releases"><img src="https://img.shields.io/github/v/release/elcoosp/wraith?style=flat-square&label=release" alt="Latest release"/></a>
+    <a href="LICENSE-MIT"><img src="https://img.shields.io/github/license/elcoosp/wraith?style=flat-square" alt="License"/></a>
+    <img src="https://img.shields.io/badge/rust-1.90%2B-orange?style=flat-square&logo=rust" alt="Rust 1.90+"/>
+    <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue?style=flat-square" alt="Platforms"/>
+  </p>
+  <p>
+    <a href="#quickstart">Quickstart</a> •
+    <a href="#installation">Installation</a> •
+    <a href="#features">Features</a> •
+    <a href="#usage">Usage</a> •
+    <a href="#benchmarks">Benchmarks</a>
   </p>
 </div>
 
----
+## Quickstart
 
-## Overview
+Grab the prebuilt binary (macOS Apple Silicon shown; other platforms in [Installation](#installation)) and trace a PNG:
 
-`wraith` turns PNG bytes into a minimal, fully optimised SVG — with per-stage timings if you want them. Two colour engines:
+```bash
+curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-apple-darwin.tar.gz | tar -xz -C ~/.local/bin
+wraith -m color docs/logo.png -o logo.svg --stats
+```
 
 ```text
-PNG ──▶ decode ──▶ preprocess ──▶ ┌─ Mode::BlackWhite ─▶ vtracer (threshold) ─┐
-                                 └─ Mode::Color ──────▶ geometric engine      ├─▶ serialize ─▶ minify ─▶ SVG
-                                                       (sub-pixel coverage)  ┘   (canonical)  (OXVG)
+✓ 1/1 converted in 357.2ms
+  ✓ docs/logo.png  424141 → 222658 B  (-47.5%)  355.8ms [decode 4.92ms, preprocess 0.00ms, palette 81.44ms, trace 185.58ms, serialize 31.71ms, minify 52.18ms, paths 1994, palette 6]
 ```
 
-```console
-$ wraith logo.png --stats
-✓ 1/1 converted in 6.4ms
-  ✓ logo.png  3289 → 765 B  (-76.7%)  6.3ms [decode 0.33ms, preprocess 0.71ms, trace 5.32ms, serialize 0.05ms, minify 0.14ms]
-$ wraith -m color art.png --stats
-✓ 1/1 converted in 31.9ms
-  ✓ art.png  15.2 kB → 4.3 kB  10 paths, palette 6  31.8ms [decode 0.4ms, palette 2.1ms, trace 29.2ms, …]
-```
+Without `-m color`, `wraith` runs in black-and-white mode (the default), which thresholds art on a white background and never traces the white background itself.
 
 ## Features
 
-- **In-memory pipeline end to end:** The PNG is decoded once, the RGBA buffer is *moved* (not copied) into the tracer, and the traced SVG is serialized straight into one pre-sized `String`. Zero intermediate files, zero redundant allocations.
-- **Sub-pixel geometric colour engine (default for `-m color`):** recovers anti-aliased coverage from the raster, places boundaries at sub-pixel precision, fits error-bounded Bézier curves with corner reconstruction, and composes layers with trapping underlays — measured at **2.2–3.5× lower error** than the legacy tracer at 4× zoom on flat art, with **30–45% smaller** files (`docs/multicolor-roadmap.md`).
-- **Linear + radial gradient fitting:** over-segmented palette bands are merged into gradient regions when an affine/radial colour model explains them within a 2/255 residual — the 512² gradient fixture fits as **one `<linearGradient>`, one `<radialGradient>` and 19 paths at 18.8 kB**, where flat banding needs 1,575 paths and 226 kB.
-- **Primitives:** circles, ellipses and rounded rects are detected on rings and emitted as `<circle>`/`<ellipse>`/`<rect rx>` (≈ 40 bytes vs 150–400 for Béziers).
-- **`vtracer` stays for black-and-white** (and `--engine legacy` for byte-compatible 0.1.x colour output). In BW mode the white background *never becomes geometry*.
-- **Alpha-first backgrounds:** `--background alpha` treats the PNG alpha channel as authoritative; `--background #ffffff` flood-removes border-connected colour backgrounds — replacing 0.1.x's `--strip-white` colour-equality hack.
-- **Purpose-built canonical serializer:** hoists shared fills onto one `<g>`, drops `transform` when it's the origin, skips empty paths, and controls coordinate precision.
-- **OXVG for minification:** Native SVGO replacement. Measured cost on a 512×512 trace: ~0.14 ms for another ~25–30% byte reduction. Default on.
-- **Rayon-parallel batches:** `wraith dir/ -o out/` converts every PNG on all cores, with results reported in input order.
-- **Tuned release profile:** Fat LTO, one codegen unit, `panic=abort`, stripped binary.
+- **Sub-pixel geometric colour engine**: recovers anti-aliased coverage from the raster, places boundaries at sub-pixel precision, fits error-bounded Bézier curves and composes layers with trapping underlays. On the benchmark fixtures it cuts 1× RMSE by 1.6–3.5× against vtracer 0.6.5 and produces 3.0–4.4× smaller SVGs on four of five fixtures ([Benchmarks](#benchmarks)).
+- **Linear and radial gradient fitting**: palette bands whose colour varies smoothly are merged into `<linearGradient>` / `<radialGradient>` regions instead of hundreds of flat bands; the roadmap's 512² gradient fixture fits as one linear gradient, one radial gradient and 19 paths at 18.8 kB, where flat banding takes 1,575 paths and 226 kB ([docs/multicolor-roadmap.md](docs/multicolor-roadmap.md)).
+- **Primitives**: circles, ellipses and rounded rectangles detected on fitted rings are emitted as `<circle>`, `<ellipse>` and `<rect rx>` — roughly 40 bytes instead of 150–400 for Bézier paths.
+- **Alpha-first backgrounds**: `--background alpha` treats the PNG alpha channel as authoritative; `--background #RRGGBB` flood-removes border-connected colour backgrounds (replacing 0.1.x `--strip-white`).
+- **Built-in serialisation and minification**: a canonical serializer hoists shared fills onto one `<g>`, drops empty paths and controls coordinate precision (`-p 1-8`); the OXVG optimiser runs after it (`--minify default|safe|off`).
+- **Rayon-parallel batches**: `wraith dir/ -o out/` converts every PNG across all cores and reports results in input order.
+- **Single binary, no runtime**: the release build uses fat LTO, one codegen unit, `panic = "abort"` and stripped symbols; prebuilt binaries cover macOS (arm64, x86_64), Linux (x86_64 glibc, x86_64 musl, arm64) and Windows x86_64.
 
-## Benchmarks
+## How it works
 
-Sandbox: 2-core Linux x86_64, release build, generated fixtures (solid shapes on white), criterion 0.8.
+```mermaid
+flowchart LR
+  PNG["PNG bytes"] --> DEC["decode"]
+  DEC --> PRE["preprocess"]
+  PRE --> BW["BlackWhite mode"]
+  PRE --> COL["Color mode — geometric engine"]
+  BW --> VTR["vtracer threshold"]
+  COL --> PIP["palette → model → gradients → layers → contour → fit → refine → primitives"]
+  VTR --> SER["canonical serialize"]
+  PIP --> SER
+  SER --> MIN["OXVG minify"]
+  MIN --> SVG["SVG"]
+```
 
-| Benchmark | Time |
-| --- | --- |
-| Decode PNG 512×512 | 0.32 ms |
-| Preprocess + luminance threshold | 0.71 ms |
-| Trace BW 512×512 | 5.8–6.1 ms |
-| Trace color 512×512 | 33.6 ms |
-| Serialize 1024×1024 (wraith) | 70 µs |
-| Minify BW 512×512 (OXVG default) | 0.14 ms |
-| **Full pipeline BW 512×512** | **6.4 ms** |
-| **Full pipeline BW 1024×1024** | **26.9 ms** |
-| **Full pipeline color 512×512 + strip-white** | **32.7 ms** |
-| Batch 8×512 sequential | 50.1 ms |
-| Batch 8×512 rayon (2 cores) | 33.8 ms — **1.47×** |
-| Release profile: vanilla vs tuned (8×256 batch, real CLI) | 15.3 ms → **11.6 ms** |
-
-> [!TIP]
-> Reproduce with `cargo bench -p wraith-core`. Per-file, per-stage timings are available in the CLI itself via `--stats`.
+The workspace has three crates: `wraith-core` (library pipeline, `palette → model → gradients → layers → contour → fit → refine → primitives → write`), `wraith` (CLI: clap arguments, engine dispatch, rayon batch, reports) and `wraith-eval` (ground-truth harness that rasterises SVG fixtures with resvg and scores RMSE, bad-pixel share, ΔE, SSIM, bytes and stage time).
 
 ## Installation
 
 ### Prebuilt binaries
 
-Prebuilt `wraith` binaries and SHA-256 checksums are published on
-[GitHub Releases](https://github.com/elcoosp/wraith/releases) for macOS
-(Apple Silicon and Intel), Linux (x86_64 glibc and static musl, arm64) and
-Windows x86_64.
+Each [GitHub Release](https://github.com/elcoosp/wraith/releases) publishes one archive per target, each with a matching `.sha256` file:
 
-```sh
+| Platform | Asset |
+| --- | --- |
+| macOS Apple Silicon | `wraith-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `wraith-x86_64-apple-darwin.tar.gz` |
+| Linux x86_64 (glibc) | `wraith-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux x86_64 (static musl) | `wraith-x86_64-unknown-linux-musl.tar.gz` |
+| Linux arm64 (glibc) | `wraith-aarch64-unknown-linux-gnu.tar.gz` |
+| Windows x86_64 | `wraith-x86_64-pc-windows-msvc.zip` |
+
+```bash
 mkdir -p ~/.local/bin
 
 # macOS (Apple Silicon)
@@ -100,14 +98,11 @@ curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-x86
 curl -sSfL https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-unknown-linux-gnu.tar.gz | tar -xz -C ~/.local/bin
 ```
 
-On Windows, download `wraith-x86_64-pc-windows-msvc.zip` from the
-[latest release](https://github.com/elcoosp/wraith/releases/latest) and put
-`wraith.exe` on your `PATH`.
+On Windows, download `wraith-x86_64-pc-windows-msvc.zip` from the [latest release](https://github.com/elcoosp/wraith/releases/latest) and put `wraith.exe` on your `PATH`.
 
-Each archive has a matching `.sha256` file published alongside it (named
-after the archive without its extension):
+To verify a download, fetch the archive and its checksum under the names GitHub serves, then check:
 
-```sh
+```bash
 curl -sSfLO https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-apple-darwin.tar.gz
 curl -sSfLO https://github.com/elcoosp/wraith/releases/latest/download/wraith-aarch64-apple-darwin.sha256
 sha256sum -c wraith-aarch64-apple-darwin.sha256   # shasum -a 256 -c … on macOS
@@ -115,62 +110,53 @@ sha256sum -c wraith-aarch64-apple-darwin.sha256   # shasum -a 256 -c … on macO
 
 ### From source
 
-```sh
-cargo install --path crates/wraith   # from a checkout
+Requires Rust 1.90+ (edition 2024). The crates are not published on crates.io, so install from a checkout:
+
+```bash
+cargo install --path crates/wraith
 ```
 
 ## Usage
 
-```sh
-wraith logo.png                    # → logo.svg next to it
-wraith -m color logo.png           # sub-pixel geometric colour trace
-wraith --color --preset icon i.png # icon-tuned knobs (shorthand: --color)
-wraith -m color --engine legacy a.png   # byte-compatible 0.1.x vtracer output
-wraith --background alpha a.png    # alpha channel is authoritative
-wraith --background '#fafafa' a.png # flood-remove a colour background
-wraith logo.png -o out.svg         # explicit output
-wraith assets/*.png -o dist/       # batch into a directory (parallel)
-cat logo.png | wraith -o -         # stdin → stdout
-wraith dir/ --stats                # recursive scan, per-stage timings
-wraith dir/ --json -o out/         # machine-readable stats on stderr
+```bash
+wraith logo.png                       # black-and-white → logo.svg next to it
+wraith -m color logo.png              # geometric colour trace
+wraith --color --preset icon icon.png # icon-tuned knobs
+wraith -m color --engine legacy a.png # byte-compatible 0.1.x vtracer output
+wraith --background alpha a.png       # alpha channel is authoritative
+wraith --background '#fafafa' a.png   # flood-remove a colour background
+wraith logo.png -o out.svg            # explicit output
+wraith assets/*.png -o dist/          # batch into a directory (parallel)
+cat logo.png | wraith -o -            # stdin → stdout
+wraith dir/ --stats                   # recursive scan, per-stage timings
+wraith dir/ --json -o out/            # machine-readable stats on stderr
 wraith completions bash >> ~/.bashrc
 ```
 
-> [!NOTE]
-> `-m bw` (the default) assumes art on a plain white background; `-m color` handles any raster, including transparency.
-
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `-m, --mode <bw\|color>`, `--color` | `bw` | Threshold to pure black/white, or trace every colour region |
-| `--engine <geometric\|legacy>` | `geometric` | Colour-mode engine (`legacy` = 0.1.x vtracer) |
-| `--preset <logo\|icon\|illustration>` | `logo` | Content-tuned knob layer; explicit flags win |
-| `--colors <auto\|1-64>` | `auto` | Geometric engine palette cap |
-| `--tolerance <px>` | `0.3` | Curve-fit error bound (Schneider tolerance) |
+| `-m, --mode <bw\|color>`, `--color` | `bw` | Threshold to black/white, or trace colour regions |
+| `--engine <geometric\|legacy>` | `geometric` | Colour engine (`legacy` = vtracer 0.1.x behaviour) |
+| `--preset <logo\|icon\|illustration\|cel-art>` | `logo` | Content-tuned knob layer; explicit flags win |
+| `--colors <auto\|1-64>` | `auto` | Geometric palette cap |
+| `--tolerance <px>` | `0.3` | Curve-fit error bound |
 | `--corner-angle <deg>` | `40` | Minimum turn recognised as a corner |
-| `--trap <px>` | `1` | Trapping underlay width (0 disables) |
-| `--no-edge-bands` | off | Disable midtone bridge bands along wide anti-aliased transitions |
-| `--merge <dOklab>` | `0.02` | Palette merge threshold |
-| `--min-area <px²>` | `2` | Speck filter floor |
-| `--gradients <off\|linear\|linear-radial>` | `linear-radial` | Gradient detection/fitting |
-| `--no-primitives` | off | Disable circle/ellipse/rect emission |
-| `--refine <0-30>` | `0` | Field-driven refinement iterations |
-| `--background <none\|alpha\|#RRGGBB>` | `none` | Background removal policy (replaces 0.1.x `--strip-white`) |
-| `--bg-tolerance <0-255>` | `8` | Per-channel tolerance for `#RRGGBB` backgrounds |
-| `--color-precision` / `--layer-difference` / `--hierarchy` | 6 / 16 / stacked | `--engine legacy` colour knobs |
-| `-Q, --quality <fast\|balanced\|quality>` | `balanced` | Legacy tracer simplification trade-off |
-| `-t, --threshold <0-255>` | tracer's rule | Luminance threshold applied before tracing (bw) |
-| `--minify <default\|safe\|off>` | `default` | OXVG job set (`safe` fail-fasts on scripts/animations) |
+| `--trap <px>` | `1` | Trapping underlay width (`0` disables) |
+| `--no-edge-bands` | off | Disable midtone bridge bands on wide anti-aliased transitions |
+| `--gradients <off\|linear\|linear-radial>` | `linear-radial` | Gradient detection and fitting |
+| `--background <none\|alpha\|#RRGGBB>` | `none` | Background removal policy |
+| `--minify <default\|safe\|off>` | `default` | OXVG job set |
 | `-p, --precision <1-8>` | `2` | Decimal digits kept for path coordinates |
 | `-j, --jobs <N>` | all cores | Parallel conversions for batch input |
-| `--stats` / `--json` | off | Byte counts, stage timings, palette size and path count on **stderr** |
+| `--stats` / `--json` | off | Byte counts, stage timings, palette size, path count on **stderr** |
 | `-q, --quiet` | off | Suppress the summary; failures are always printed |
+
+`wraith --help` lists every flag, including the geometric engine's field/smoothing knobs and the legacy engine's `--color-precision`, `--layer-difference`, `--hierarchy` and `-Q/--quality`.
 
 > [!IMPORTANT]
 > Exit codes: `0` success · `1` conversion failure · `2` usage error.
 
-## Library
-
-Everything the CLI does is available as a library call:
+### Library
 
 ```rust
 use wraith_core::{convert, Mode, Settings};
@@ -182,38 +168,60 @@ let settings = Settings {
 };
 let out = convert(&png, &settings)?;
 std::fs::write("output.svg", out.svg)?;
-println!(
-    "{} paths, palette {}",
-    out.stats.path_count, out.stats.palette_size
-);
+println!("{} paths, palette {}", out.stats.path_count, out.stats.palette_size);
 ```
 
-The geometric engine is organised as `palette → model → gradients → layers → contour → fit → refine → primitives → write`, each stage independently callable and timed through `Stopwatch`. Colour knobs live in `wraith_core::ColorSettings` (roadmap M7 redesign; 0.1.x's `Settings::strip_white` is gone — `Background` replaces it).
+### Evaluation harness
 
-## Evaluation Harness
+`wraith-eval` rasterises ground-truth SVG fixtures with resvg, runs every engine, and scores RMSE (1×/4×), the share of large-error pixels, mean ΔE (Oklab), SSIM, bytes and per-stage time:
 
-`wraith-eval` rasterises ground-truth SVG fixtures with resvg, runs every engine, and scores RMSE (1×/4×), the share of large-error pixels, mean ΔE(Oklab), SSIM, bytes and per-stage time:
-
-```sh
-cargo run --release -p wraith-eval -- run            # print the score table
-cargo run --release -p wraith-eval -- check docs/baseline.json   # CI gate
+```bash
+cargo run --release -p wraith-eval --bin wraith-eval -- run
+cargo run --release -p wraith-eval --bin wraith-eval -- check docs/baseline.json
 ```
 
-CI compares against the committed `docs/baseline.json`; a >5 % RMSE or byte regression fails the check (roadmap M0: truth first).
+`check` compares against the committed [docs/baseline.json](docs/baseline.json) and exits non-zero on a >5% RMSE or byte regression.
 
-## Workspace Layout
+## Benchmarks
 
-```text
-crates/
-├── wraith-core/     # Pipeline library: palette → model → gradients → layers → contour → fit → write
-├── wraith/          # CLI: clap args, engine dispatch, rayon batch, reports
-└── wraith-eval/     # Ground-truth evaluation harness (M0 truth first)
-```
+Measured on an Apple M4, 32 GB RAM, macOS 26.6.2, with the v0.3.1 release build (`lto = "fat"`, `codegen-units = 1`, stripped). Fixtures are the five 512×512 PNGs generated by `wraith-eval` (`… run --out DIR`); the reference raster is the rasterised ground-truth SVG. Times are the median of five CLI invocations (process start-up included); error is RMSE against the reference RGB render at 1× (resvg 0.51.0), lower is better.
 
-## Quality Gates
+| Fixture | Wraith ms | vtracer ms | Wraith bytes | vtracer bytes | Wraith RMSE | vtracer RMSE |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `flat_logo` | 86.6 | 33.0 | 3,137 | 9,727 | 4.39 | 9.54 |
+| `gradient_logo` | 257.2 | 25.7 | 10,631 | 3,542 | 5.07 | 17.71 |
+| `illustration` | 79.7 | 31.3 | 4,003 | 11,894 | 3.25 | 5.33 |
+| `transparent_logo` | 54.6 | 22.3 | 1,424 | 6,321 | 5.64 | 13.36 |
+| `icons` | 78.4 | 23.9 | 1,558 | 5,336 | 2.27 | 5.91 |
 
-- **Clippy:** `cargo clippy --workspace --all-targets --all-features -- -D warnings` with `[workspace.lints.clippy] pedantic = warn` and every exception documented in `Cargo.toml` (zero inline `allow`s)
-- **Coverage:** `cargo llvm-cov --workspace --fail-under-lines 100` (**100% line and function coverage**, excluding the two-line binary shim in `crates/wraith/src/main.rs`)
-- **Quality:** `wraith-eval check docs/baseline.json` in CI fails on RMSE/byte regressions
-- **Benchmarks:** Criterion benchmarks run in CI compile check
-- **Commits:** Conventional commits enforced for a clean, automated history
+"Wraith" is `wraith -m color` (geometric engine, gradients on, OXVG minify on); "vtracer" is the `vtracer` 0.6.5 CLI with its defaults (`vtracer --input IN --output OUT`, no minification). Wraith is 2.4–10× slower here, but traces with 1.6–3.5× lower error; its SVGs are smaller on four fixtures and larger on `gradient_logo`, where it spends bytes fitting the gradient that vtracer approximates with flat bands.
+
+Reproduce the quality table in-process with `cargo run --release -p wraith-eval --bin wraith-eval -- run`; it also includes the `legacy_balanced`, `legacy_quality` and `geometric_nograd` configurations. On the same harness, `wraith-eval check docs/baseline.json` gates regressions.
+
+> [!TIP]
+> Add `--stats` to any CLI run to get the same per-stage breakdown the harness times: `decode`, `preprocess`, `palette`, `trace`, `serialize`, `minify`.
+
+## Compared to alternatives
+
+| Tool | Colour | Gradients | Speed on fixtures | Where it wins |
+| --- | --- | --- | --- | --- |
+| wraith 0.3.1 | geometric colour + B/W | linear + radial | 55–257 ms per 512² fixture | lower reconstruction error and smaller files; Rust library + CLI |
+| [vtracer](https://github.com/visioncortex/vtracer) 0.6.5 | colour + B/W | no | 22–33 ms per 512² fixture | fastest by 2–10× on these fixtures; mature standalone tracer |
+| [potrace](https://potrace.sourceforge.net) 1.16 | 1-bit B/W only | n/a | not measured | pure black-and-white line art |
+
+Wraith embeds vtracer for its black-and-white mode and for the `--engine legacy` colour path, so vtracer is the direct baseline. If raw throughput matters more than fidelity, vtracer's defaults are the faster choice; if output size and accuracy matter, wraith's geometric engine wins on these fixtures.
+
+## Status and support
+
+> [!NOTE]
+> **Status: pre-1.0 (v0.3.1).** The CLI and the `wraith-core` API may change between minor versions. `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass locally; CI runs fmt, clippy, tests, benches and a 100% line-coverage gate, and the coverage job currently fails on `main`. Releases are cut from `v*` tags and publish the six targets listed above.
+
+- **Platforms:** prebuilt binaries for macOS arm64/x86_64, Linux x86_64 (glibc and static musl) and arm64, Windows x86_64. Source builds need Rust 1.90+ (edition 2024).
+- **Known limits:** the geometric engine is slower than vtracer (see [Benchmarks](#benchmarks)); `--engine legacy` is the compatibility path for 0.1.x output.
+- **Issues and questions:** open an issue at [github.com/elcoosp/wraith/issues](https://github.com/elcoosp/wraith/issues).
+
+## Learn more
+
+- [docs/multicolor-roadmap.md](docs/multicolor-roadmap.md) — geometric engine design, fixture measurements and roadmap milestones
+- [docs/baseline.json](docs/baseline.json) — checked-in quality and size baseline
+- [`crates/wraith-core`](crates/wraith-core) — pipeline library; [`crates/wraith`](crates/wraith) — CLI; [`crates/wraith-eval`](crates/wraith-eval) — evaluation harness
