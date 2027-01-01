@@ -82,6 +82,5 @@ jobs:
           zip: windows
           checksum: sha256
           locked: true
-          template: ${{ needs.changelog.outputs.content }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
