@@ -201,10 +201,11 @@ fn filter_gradient_groups(
         // affects pixels by share), balanced per-rank sample for the *fits*
         // (see [`balanced_group_sample`]).
         let px = population_sample(rank_pixels, ranks, 8192);
+        let gate_s = samples_of(uniques, &px, uniques.width);
         let fit_px = balanced_group_sample(rank_pixels, ranks);
         let fit = fit_linear_sample(uniques, &fit_px);
         let linear = fit.as_ref().map_or(f64::MAX, |f| {
-            bin_profile_residual(uniques, &px, linear_proj(f), f.rmse)
+            bin_profile_residual_samples(&gate_s, linear_proj(f), f.rmse)
         });
         let radial_fit = if radial_enabled {
             fit_radial(uniques, &fit_px)
@@ -212,7 +213,7 @@ fn filter_gradient_groups(
             None
         };
         let radial = radial_fit.as_ref().map_or(f64::MAX, |r| {
-            bin_profile_residual(uniques, &px, radial_proj(r), r.rmse)
+            bin_profile_residual_samples(&gate_s, radial_proj(r), r.rmse)
         });
         // Final gates: the rendered gradient (bin-profile residual) must
         // beat the flat-band fallback's per-pixel error
@@ -313,6 +314,7 @@ fn build_gradient_region_table(
             .flat_map(|&r| rank_pixels[r].iter().copied())
             .collect();
         let px = sample_cap(&px_all, 8192);
+        let gate_s = samples_of(uniques, &px, uniques.width);
         let fit_px = balanced_group_sample(rank_pixels, ranks);
         let fit = fit_linear_sample(uniques, &fit_px).unwrap_or(LinearFit {
             c0: [0.0; 3],
@@ -330,10 +332,10 @@ fn build_gradient_region_table(
         // marginally-better affine radial rendered ≈ 1 RMSE worse than the
         // linear bands it replaced.
         let def = if matches!(settings.gradients, Gradients::LinearRadial) {
-            let linear_bp = bin_profile_residual(uniques, &px, linear_proj(&fit), fit.rmse);
+            let linear_bp = bin_profile_residual_samples(&gate_s, linear_proj(&fit), fit.rmse);
             match fit_radial(uniques, &fit_px) {
                 Some(rf)
-                    if bin_profile_residual(uniques, &px, radial_proj(&rf), rf.rmse)
+                    if bin_profile_residual_samples(&gate_s, radial_proj(&rf), rf.rmse)
                         < linear_bp =>
                 {
                     radial_def(&rf, uniques, &px)
@@ -633,11 +635,16 @@ fn population_sample(rank_pixels: &[Vec<u32>], ranks: &[usize], cap: usize) -> V
     out
 }
 
+/// Per-side sample cap for the pairwise merge gate (fits and binned
+/// residuals only need a few hundred samples; the full lists stay intact for
+/// the final group fit and the emitted stops).
+const PAIR_RANK_CAP: usize = 512;
+
 /// Balanced union of two pixel lists: each side is capped independently so a
 /// huge rank cannot drown a small one in the fit sample.
 fn balanced_union(a: &[u32], b: &[u32]) -> Vec<u32> {
-    let mut out = sample_cap(a, 4096);
-    out.extend_from_slice(&sample_cap(b, 4096));
+    let mut out = sample_cap(a, PAIR_RANK_CAP);
+    out.extend_from_slice(&sample_cap(b, PAIR_RANK_CAP));
     out
 }
 
@@ -746,18 +753,16 @@ const DELTA_ABS: f64 = 2.0 / 255.0;
 ///
 /// Samples below `RESIDUAL_BINS * 4` cannot bin meaningfully; the caller's
 /// per-pixel affine residual is used instead.
-fn bin_profile_residual(
-    uniques: &Uniques,
-    px: &[u32],
+fn bin_profile_residual_samples(
+    s: &[Sample],
     proj_of: impl Fn(f64, f64) -> f64,
     fallback: f64,
 ) -> f64 {
-    let mut s = samples_of(uniques, px, uniques.width);
     if s.len() < RESIDUAL_BINS * 4 {
         return fallback;
     }
     let mut proj: Vec<(f64, [f64; 3])> = s
-        .iter_mut()
+        .iter()
         .map(|p| {
             (
                 proj_of(p.x, p.y),
@@ -765,7 +770,7 @@ fn bin_profile_residual(
             )
         })
         .collect();
-    proj.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+    proj.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
     let per = proj.len() / RESIDUAL_BINS;
     let mut acc = 0.0_f64;
     let mut n = 0.0_f64;
@@ -805,26 +810,24 @@ fn bin_profile_residual(
 /// admits) are rejected at the final gate by [`bin_profile_residual`], where
 /// the emitted gradient is judged against the pixels it renders.
 fn union_residual(uniques: &Uniques, px: &[u32], radial_enabled: bool) -> f64 {
-    let affine = fit_linear_sample(uniques, px)
-        .map_or(f64::MAX, |f| binned_linear_residual(&f, uniques, px));
-    if !radial_enabled {
+    let s = samples_of(uniques, px, uniques.width);
+    let affine = fit_linear_samples(&s).map_or(f64::MAX, |f| binned_linear_residual(&f, &s));
+    if !radial_enabled || affine < DELTA_ABS {
         return affine;
     }
-    affine
-        .min(fit_radial(uniques, px).map_or(f64::MAX, |r| binned_radial_residual(&r, uniques, px)))
+    let radial = fit_radial_samples(&s).map_or(f64::MAX, |r| binned_radial_residual(&r, &s));
+    affine.min(radial)
 }
 
 /// Residual of the affine model on projection-binned mean colours (merge
 /// cascade gate; see [`union_residual`]).
-fn binned_linear_residual(fit: &LinearFit, uniques: &Uniques, px: &[u32]) -> f64 {
-    let w = uniques.width;
-    let s = samples_of(uniques, px, w);
+fn binned_linear_residual(fit: &LinearFit, s: &[Sample]) -> f64 {
     if s.len() < RESIDUAL_BINS * 4 {
         return fit.rmse;
     }
     let axis = linear_proj(fit);
     let mut proj: Vec<(f64, &Sample)> = s.iter().map(|p| (axis(p.x, p.y), p)).collect();
-    proj.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+    proj.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
     let per = proj.len() / RESIDUAL_BINS;
     let per_f64 = f64::from(u32::try_from(per).expect("per fits in u32"));
     let mut acc = 0.0_f64;
@@ -846,15 +849,13 @@ fn binned_linear_residual(fit: &LinearFit, uniques: &Uniques, px: &[u32]) -> f64
 
 /// Residual of the radial model on radius-binned mean colours (merge
 /// cascade gate; see [`union_residual`]).
-fn binned_radial_residual(rf: &RadialFit, uniques: &Uniques, px: &[u32]) -> f64 {
-    let w = uniques.width;
-    let s = samples_of(uniques, px, w);
+fn binned_radial_residual(rf: &RadialFit, s: &[Sample]) -> f64 {
     if s.len() < RESIDUAL_BINS * 4 {
         return rf.rmse;
     }
     let radius = radial_proj(rf);
     let mut proj: Vec<(f64, &Sample)> = s.iter().map(|p| (radius(p.x, p.y), p)).collect();
-    proj.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+    proj.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
     let per = proj.len() / RESIDUAL_BINS;
     let per_f64 = f64::from(u32::try_from(per).expect("per fits in u32"));
     let mut acc = 0.0_f64;
@@ -895,11 +896,10 @@ fn radial_proj(r: &RadialFit) -> impl Fn(f64, f64) -> f64 {
 
 fn coords(i: u32, w: usize) -> (f64, f64) {
     // w fits in u32 for image dimensions, so cast is exact
-    let w_f64 = f64::from(u32::try_from(w).expect("w fits in u32"));
-    let i_f64 = f64::from(i);
-    let x = i_f64 % w_f64;
-    let y = (i_f64 / w_f64).floor();
-    (x, y)
+    let w_u32 = u32::try_from(w).expect("w fits in u32");
+    let x = i % w_u32;
+    let y = i / w_u32;
+    (f64::from(x), f64::from(y))
 }
 
 fn colour_of(uniques: &Uniques, i: u32) -> [f32; 3] {
@@ -931,6 +931,10 @@ fn fit_linear_sample(uniques: &Uniques, px: &[u32]) -> Option<LinearFit> {
         return None;
     }
     let samples = samples_of(uniques, px, uniques.width);
+    fit_linear_samples(&samples)
+}
+
+fn fit_linear_samples(samples: &[Sample]) -> Option<LinearFit> {
     if samples.len() < 12 {
         return None;
     }
@@ -944,7 +948,7 @@ fn fit_linear_sample(uniques: &Uniques, px: &[u32]) -> Option<LinearFit> {
     let mut sum_c_x = [0.0_f64; 3];
     let mut sum_c_y = [0.0_f64; 3];
     let mut sum_c_vals = [0.0_f64; 3];
-    for p in &samples {
+    for p in samples {
         gxx += p.x * p.x;
         gxy += p.x * p.y;
         gyy += p.y * p.y;
@@ -969,7 +973,7 @@ fn fit_linear_sample(uniques: &Uniques, px: &[u32]) -> Option<LinearFit> {
         c0[ch] = coeff_c;
     }
     let mut acc = 0.0_f64;
-    for p in &samples {
+    for p in samples {
         for ch in 0..3 {
             let pred = c0[ch] + gx[ch] * p.x + gy[ch] * p.y;
             let diff = pred - f64::from(p.c[ch]);
@@ -1207,8 +1211,11 @@ let len_f64 = f64::from(u32::try_from(s.len()).expect("len fits in u32"));
 /// Gauss–Newton fit of a radial ramp: colour ≈ c0 + g·r around a fitted
 /// centre. Returns the centre, radius span and residual.
 fn fit_radial(uniques: &Uniques, px: &[u32]) -> Option<RadialFit> {
-    let w = uniques.width;
-    let s = samples_of(uniques, px, w);
+    let s = samples_of(uniques, px, uniques.width);
+    fit_radial_samples(&s)
+}
+
+fn fit_radial_samples(s: &[Sample]) -> Option<RadialFit> {
     if s.len() < 12 {
         return None;
     }
@@ -1219,7 +1226,7 @@ fn fit_radial(uniques: &Uniques, px: &[u32]) -> Option<RadialFit> {
     let mut best_c = (cx, cy);
     let mut best_span = 0.0_f64;
     let mut best_cg = ([0.0_f64; 3], [0.0_f64; 3]);
-    for _ in 0..6 {
+    for _ in 0..3 {
         let radii: Vec<f64> = s.iter().map(|p| (p.x - cx).hypot(p.y - cy)).collect();
         let radii_len = f64::from(u32::try_from(radii.len()).expect("len fits in u32"));
         let rmean = radii.iter().sum::<f64>() / radii_len;
@@ -1285,7 +1292,7 @@ fn fit_radial(uniques: &Uniques, px: &[u32]) -> Option<RadialFit> {
         best_cg,
         best_span,
         best,
-        &s,
+        s,
         s_len,
     );
     Some(RadialFit {

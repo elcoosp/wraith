@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/wraith-core", "crates/wraith", "crates/wraith-eval"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.90"
 authors = ["wraith contributors"]
@@ -14,7 +14,7 @@ keywords = ["svg", "png", "vectorize", "trace", "minify"]
 categories = ["command-line-utilities", "graphics", "multimedia::images"]
 
 [workspace.dependencies]
-wraith-core = { version = "0.3.1", path = "crates/wraith-core", default-features = false }
+wraith-core = { version = "0.3.2", path = "crates/wraith-core", default-features = false }
 anyhow = "1.0.100"
 clap = { version = "4.6.7", features = ["derive", "wrap_help"] }
 clap_complete = "4.6.7"

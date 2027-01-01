@@ -295,10 +295,9 @@ pub(crate) fn oversegment_cap(cap: usize, uniques_len: usize) -> usize {
 /// input for photo-like inputs without a heavy quantizer dependency).
 const UNIQUE_COLOR_CAP: usize = 32_768;
 
-fn bounded_points(uniques: &Uniques) -> (Vec<V3>, Vec<f32>) {
-    let ulab: Vec<V3> = uniques.colors.iter().map(|c| rgb_to_oklab(*c)).collect();
+fn bounded_points(uniques: &Uniques, ulab: &[V3]) -> (Vec<V3>, Vec<f32>) {
     if uniques.colors.len() <= UNIQUE_COLOR_CAP {
-        return (ulab, uniques.count.clone());
+        return (ulab.to_vec(), uniques.count.clone());
     }
     let mut bins: HashMap<u32, (usize, [f64; 3], f64), BuildHasherDefault<Fx>> = FxMap::default();
     let mut order: Vec<u32> = Vec::new();
@@ -339,7 +338,8 @@ pub fn build_palette(
     settings: &ColorSettings,
     over_segmented: bool,
 ) -> Vec<V3> {
-    let (mut pts, mut wts) = bounded_points(uniques);
+    let ulab: Vec<V3> = uniques.colors.iter().map(|c| rgb_to_oklab(*c)).collect();
+    let (mut pts, mut wts) = bounded_points(uniques, &ulab);
     let mut keep: Vec<usize> = (0..pts.len()).filter(|&i| wts[i] > 0.0).collect();
     keep.sort_unstable_by(|&a, &b| {
         wts[b]
@@ -379,7 +379,7 @@ pub fn build_palette(
     {
         pal.push([1.0, 0.0, 0.0]);
     }
-    prune_ghosts(&mut pal, uniques, w, h);
+    prune_ghosts(&mut pal, uniques, w, h, &ulab);
 
     // Interior-median refinement is a non-over-segmented tool only: measured
     // on the 1024 px mascot fixtures, running it on the over-segmented
@@ -388,7 +388,7 @@ pub fn build_palette(
     // the medians drift along the ramp. The noise-adaptive re-merge below
     // stays tied to it (both were tuned together for the flat-band path).
     let noise_thr = if !over_segmented && pal.len() > 1 {
-        refine_interior_medians(&mut pal, uniques, w, h)
+        refine_interior_medians(&mut pal, uniques, w, h, &ulab)
     } else {
         0.0
     };
@@ -430,16 +430,22 @@ pub fn build_palette(
     out_pal
 }
 
-fn refine_interior_medians(pal: &mut [V3], uniques: &Uniques, width: usize, height: usize) -> f32 {
+fn refine_interior_medians(
+    pal: &mut [V3],
+    uniques: &Uniques,
+    width: usize,
+    height: usize,
+    ulab: &[V3],
+) -> f32 {
     if width < 3 || height < 3 || pal.is_empty() {
         return 0.0;
     }
-    let lab_u: Vec<usize> = uniques
-        .colors
-        .iter()
-        .map(|c| nearest(rgb_to_oklab(*c), pal))
-        .collect();
-    let mut ch_samples: Vec<[Vec<u8>; 3]> = vec![[Vec::new(), Vec::new(), Vec::new()]; pal.len()];
+    let lab_u: Vec<usize> = ulab.iter().map(|c| nearest(*c, pal)).collect();
+    // 256-bin channel histograms per palette entry: the medians and quartiles
+    // are prefix-sum lookups, avoiding three full sorts over every interior
+    // pixel.
+    let mut hist = vec![[0_u32; 256 * 3]; pal.len()];
+    let mut len_per = vec![0_u32; pal.len()];
     for y in 1..height - 1 {
         let row = y * width;
         for x in 1..width - 1 {
@@ -455,25 +461,46 @@ fn refine_interior_medians(pal: &mut [V3], uniques: &Uniques, width: usize, heig
                 && lab_u[uniques.id[i + width] as usize] == l
             {
                 let [red, green, blue] = uniques.colors[uid];
-                ch_samples[l][0].push(red);
-                ch_samples[l][1].push(green);
-                ch_samples[l][2].push(blue);
+                let h = &mut hist[l];
+                h[usize::from(red)] += 1;
+                h[256 + usize::from(green)] += 1;
+                h[512 + usize::from(blue)] += 1;
+                len_per[l] += 1;
             }
         }
     }
+    let quantile = |h: &[u32], off: usize, target: u32| -> u8 {
+        let mut acc = 0_u32;
+        for v in 0_u8..=255 {
+            acc += h[off + usize::from(v)];
+            if acc > target {
+                return v;
+            }
+        }
+        255
+    };
     let mut noise_samples: Vec<f32> = Vec::new();
-    for (k, [sr, sg, sb]) in ch_samples.iter_mut().enumerate() {
-        let len = sr.len();
+    for (k, h) in hist.iter().enumerate() {
+        let len = len_per[k];
         if len < 16 {
             continue;
         }
-        sr.sort_unstable();
-        sg.sort_unstable();
-        sb.sort_unstable();
-        let med = [sr[len / 2], sg[len / 2], sb[len / 2]];
+        let med = [
+            quantile(h, 0, len / 2),
+            quantile(h, 256, len / 2),
+            quantile(h, 512, len / 2),
+        ];
         pal[k] = rgb_to_oklab(med);
-        let q25 = [sr[len / 4], sg[len / 4], sb[len / 4]];
-        let q75 = [sr[(len * 3) / 4], sg[(len * 3) / 4], sb[(len * 3) / 4]];
+        let q25 = [
+            quantile(h, 0, len / 4),
+            quantile(h, 256, len / 4),
+            quantile(h, 512, len / 4),
+        ];
+        let q75 = [
+            quantile(h, 0, (len * 3) / 4),
+            quantile(h, 256, (len * 3) / 4),
+            quantile(h, 512, (len * 3) / 4),
+        ];
         noise_samples.push(d2(rgb_to_oklab(q25), rgb_to_oklab(q75)).sqrt() * 0.5);
     }
     if noise_samples.is_empty() {
@@ -484,16 +511,18 @@ fn refine_interior_medians(pal: &mut [V3], uniques: &Uniques, width: usize, heig
     }
 }
 
-fn prune_ghosts(pal: &mut Vec<V3>, uniques: &Uniques, width: usize, height: usize) {
+fn prune_ghosts(
+    pal: &mut Vec<V3>,
+    uniques: &Uniques,
+    width: usize,
+    height: usize,
+    ulab: &[V3],
+) {
     for _ in 0..4 {
         if pal.len() < 3 {
             break;
         }
-        let lab_u: Vec<u8> = uniques
-            .colors
-            .iter()
-            .map(|c| nearest(rgb_to_oklab(*c), pal) as u8)
-            .collect();
+        let lab_u: Vec<u8> = ulab.iter().map(|c| nearest(*c, pal) as u8).collect();
         let psrgb: Vec<V3> = pal
             .iter()
             .map(|c| {
@@ -780,7 +809,8 @@ mod tests {
             width: 2,
             any_alpha: false,
         };
-        let (pts, w) = bounded_points(&u);
+        let ulab: Vec<V3> = u.colors.iter().map(|c| rgb_to_oklab(*c)).collect();
+        let (pts, w) = bounded_points(&u, &ulab);
         assert!(pts.len() < n, "binning must collapse: {} vs {n}", pts.len());
         assert!(pts.len() <= 32 * 32 * 5, "got {}", pts.len());
         assert!(w.iter().all(|&x| x > 0.0));

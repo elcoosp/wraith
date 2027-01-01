@@ -170,18 +170,7 @@ pub fn debug_labels(
     let min_px = u32::try_from(settings.min_area_px2.ceil() as u64)
         .expect("min_area_px2 fits in u32")
         .max(4);
-    let (lab, _comp, _units, fills) = paint_units(
-        uniques,
-        mix,
-        regions,
-        pal,
-        pixels,
-        w,
-        h,
-        min_px,
-        settings.denoise,
-    );
-    (lab, fills)
+    label_map(uniques, mix, regions, pal, pixels, w, h, min_px, settings.denoise)
 }
 
 /// Label-map quantisation error of a palette variant: RMS colour distance
@@ -207,11 +196,11 @@ pub(crate) fn label_quant_error(
     width: usize,
     height: usize,
     settings: &ColorSettings,
-) -> (f64, f64) {
+) -> (f64, f64, std::vec::Vec<u16>, std::vec::Vec<[u8; 3]>) {
     let min_px = u32::try_from(settings.min_area_px2.ceil() as u64)
         .expect("min_area_px2 fits in u32")
         .max(4);
-    let (lab, _comp, _units, fills) = paint_units(
+    let (lab, fills) = label_map(
         uniques,
         mix,
         regions,
@@ -255,6 +244,8 @@ pub(crate) fn label_quant_error(
     (
         (acc / (count * 3.0).max(1.0)).sqrt(),
         (iacc / (interior_count * 3.0).max(1.0)).sqrt(),
+        lab,
+        fills,
     )
 }
 
@@ -816,6 +807,7 @@ pub(crate) fn build_layers(
     height: usize,
     settings: &ColorSettings,
     background_rect: bool,
+    precomputed: Option<(&[u16], &[[u8; 3]])>,
     sw: &mut Stopwatch,
 ) -> std::vec::Vec<ColorLayer> {
     let n_px = width * height;
@@ -830,6 +822,7 @@ pub(crate) fn build_layers(
         height,
         min_px,
         settings.denoise,
+        precomputed,
     );
     let unit_count = units.len();
     if settings.supersample >= 2 {
@@ -885,6 +878,7 @@ pub(crate) fn build_layers(
     let mut band_acc: HashMap<(u32, u32), Vec<(u32, f32)>> = HashMap::new();
     let edge_bands_on = settings.edge_bands;
 
+    let unit_grid = UnitGrid::new(&lab, &comp, width, height);
     let local_mix = settings.local_mixture;
     let reg_rgb: std::vec::Vec<Option<V3>> = (0..regions.kinds.len())
         .map(|r| match regions.kinds[r] {
@@ -895,6 +889,33 @@ pub(crate) fn build_layers(
             RegionKind::Gradient(_) => None,
         })
         .collect();
+    // Interior pixels whose 5×5 window holds only their own label resolve to
+    // (own, own, 0.0) without scanning the window. Adding the mapping below
+    // makes the per-pixel `local_mixture` call only on label boundaries.
+    let needs_local: std::vec::Vec<bool> = if local_mix {
+        let mut m = vec![false; n_px];
+        for i in 0..n_px {
+            let l = lab[i];
+            if l == u16::MAX {
+                continue;
+            }
+            let (x, y) = (i % width, i / width);
+            let differs = (x > 0 && lab[i - 1] != l)
+                || (x + 1 < width && lab[i + 1] != l)
+                || (y > 0 && lab[i - width] != l)
+                || (y + 1 < height && lab[i + width] != l);
+            if differs {
+                for yy in y.saturating_sub(2)..(y + 3).min(height) {
+                    for xx in x.saturating_sub(2)..(x + 3).min(width) {
+                        m[yy * width + xx] = true;
+                    }
+                }
+            }
+        }
+        m
+    } else {
+        std::vec::Vec::new()
+    };
     for i in 0..n_px {
         let alpha = f32::from(pixels[i * 4 + 3]) / 255.0;
         if alpha == 0.0 || lab[i] == u16::MAX {
@@ -910,14 +931,19 @@ pub(crate) fn build_layers(
                 regions.band_to_region[mix.b[uid] as usize] as usize,
                 mix.t[uid],
             )
-        } else if let Some(m) = local_mixture(i, &lab, &reg_rgb, pixels, width, height) {
-            m
+        } else if needs_local[i] {
+            if let Some(m) = local_mixture(i, &lab, &reg_rgb, pixels, width, height) {
+                m
+            } else {
+                (
+                    regions.band_to_region[mix.a[uid] as usize] as usize,
+                    regions.band_to_region[mix.b[uid] as usize] as usize,
+                    mix.t[uid],
+                )
+            }
         } else {
-            (
-                regions.band_to_region[mix.a[uid] as usize] as usize,
-                regions.band_to_region[mix.b[uid] as usize] as usize,
-                mix.t[uid],
-            )
+            let idx = usize::from(lab[i]);
+            (idx, idx, 0.0)
         };
 
         let ua = unit_for_region(pa, i, &comp, &lab, width, height);
@@ -961,11 +987,10 @@ pub(crate) fn build_layers(
                 &regions.band_to_region,
                 &reg_rgb,
                 &lab,
-                &comp,
+                &unit_grid,
                 &ranks,
                 pixels,
                 width,
-                height,
                 i,
             );
         }
@@ -1004,69 +1029,78 @@ pub(crate) fn build_layers(
     let smooth = usize::from(settings.smooth_iters);
     let skip_rank0 = background_rect && rank0_is_flat;
 
-    let results = (0..unit_count)
-        .into_par_iter()
-        .map(|rank| {
-            let acc = &accs[rank];
-            if acc.cov.is_empty() || (rank == 0 && skip_rank0) {
-                return None;
-            }
-            let unit_idx = unit_of_rank[rank];
-            let unit_px = f64::from(units[unit_idx].px);
-            let unit_trap = if unit_px >= min_area { trap_r } else { 0 };
-            let blur = if acc.cov.len() >= 96 {
-                settings.field_blur as usize
-            } else {
-                0
-            };
-            let field = build_rank_field_table(acc, &px_later, rank as u32, width, height, unit_trap, blur);
-            let shapes = trace_rank_field(
-                &field,
-                width,
-                height,
-                tol,
-                corner_rad,
-                min_area,
-                smooth,
-                settings.refine_iters,
-                settings.primitives,
-            );
-            (!shapes.is_empty()).then(|| ColorLayer {
-                paint: paint_of_rank(rank, &unit_of_rank, &units, regions, &region_fills),
-                shapes,
-            })
-        })
-        .collect::<std::vec::Vec<_>>();
-
-    sw.lap(Stage::Trace);
-    let bridges = build_edge_band_layers(
-        &band_acc,
-        &unit_of_rank,
-        &units,
-        regions,
-        &region_fills,
-        pixels,
-        width,
-        height,
-        settings,
-    );
-
-    let mut layers = Vec::new();
-    if let Some(underlay) = underlay_enabled(settings, background_rect)
-        .then(|| {
-            build_silhouette_underlay(
-                pixels,
+    // Per-rank tracing, edge-band bridges and the silhouette underlay are
+    // independent of each other; run the latter two on the join's second
+    // branch while the rank traces fan out on the pool.
+    let (results, (bridges, underlay)) = rayon::join(
+        || {
+            (0..unit_count)
+                .into_par_iter()
+                .map(|rank| {
+                    let acc = &accs[rank];
+                    if acc.cov.is_empty() || (rank == 0 && skip_rank0) {
+                        return None;
+                    }
+                    let unit_idx = unit_of_rank[rank];
+                    let unit_px = f64::from(units[unit_idx].px);
+                    let unit_trap = if unit_px >= min_area { trap_r } else { 0 };
+                    let blur = if acc.cov.len() >= 96 {
+                        settings.field_blur as usize
+                    } else {
+                        0
+                    };
+                    let field = build_rank_field_table(acc, &px_later, rank as u32, width, height, unit_trap, blur);
+                    let shapes = trace_rank_field(
+                        &field,
+                        width,
+                        height,
+                        tol,
+                        corner_rad,
+                        min_area,
+                        smooth,
+                        settings.refine_iters,
+                        settings.primitives,
+                    );
+                    (!shapes.is_empty()).then(|| ColorLayer {
+                        paint: paint_of_rank(rank, &unit_of_rank, &units, regions, &region_fills),
+                        shapes,
+                    })
+                })
+                .collect::<std::vec::Vec<_>>()
+        },
+        || {
+            let bridges = build_edge_band_layers(
+                &band_acc,
+                &unit_of_rank,
+                &units,
                 regions,
                 &region_fills,
+                pixels,
                 width,
                 height,
-                tol,
-                corner_rad,
-                smooth,
-            )
-        })
-        .flatten()
-    {
+                settings,
+            );
+            let underlay = if underlay_enabled(settings, background_rect) {
+                build_silhouette_underlay(
+                    pixels,
+                    regions,
+                    &region_fills,
+                    width,
+                    height,
+                    tol,
+                    corner_rad,
+                    smooth,
+                )
+            } else {
+                None
+            };
+            (bridges, underlay)
+        },
+    );
+    sw.lap(Stage::Trace);
+
+    let mut layers = Vec::new();
+    if let Some(underlay) = underlay {
         layers.push(underlay);
     }
     for (rank, layer) in results.into_iter().enumerate() {
@@ -1181,11 +1215,10 @@ fn collect_edge_band(
     band_to_region: &[u16],
     reg_rgb: &[Option<V3>],
     lab: &[u16],
-    comp: &[u32],
+    grid: &UnitGrid,
     ranks: &[u32],
     pixels: &[u8],
     width: usize,
-    height: usize,
     pixel_idx: usize,
 ) {
     // Local cross decomposition: the pixel sits between its own two units.
@@ -1227,7 +1260,8 @@ fn collect_edge_band(
     if crate::color::model::seg_fit(p, ca, cb).0 >= BAND_RESIDUAL2 {
         return;
     }
-    let ua = unit_for_region_within(ra2, pixel_idx, comp, lab, width, height, 2);
+    let (px_x, px_y) = (pixel_idx % width, pixel_idx / width);
+    let ua = grid.find(ra2 as u16, px_x, px_y, 2);
     // The other side's unit may sit well beyond the strip when the palette
     // gave the strip no rank of its own: its pixels all label the dominant
     // region (measured: a ~10 px shading strip at t≈0.25 whose blend-partner
@@ -1235,7 +1269,7 @@ fn collect_edge_band(
     // reaches across the strip. The seg_fit gate above already pins the
     // pixel to the two regions' colour segment, so a distant unit can only
     // widen the pair's point set, never mislabel a non-blend pixel.
-    let ub = unit_for_region_within(rb2, pixel_idx, comp, lab, width, height, 12);
+    let ub = grid.find(rb2 as u16, px_x, px_y, 12);
     if let (Some(ua), Some(ub)) = (ua, ub) {
         let (ru, rv) = (ranks[ua as usize] as usize, ranks[ub as usize] as usize);
         if ru != rv && ru != usize::MAX && rv != usize::MAX {
@@ -1918,7 +1952,7 @@ fn absorb_small_components(
         }
     }
 }
-fn paint_units(
+fn label_map(
     uniques: &Uniques,
     mix: &Mixture,
     regions: &Regions,
@@ -1928,13 +1962,7 @@ fn paint_units(
     height: usize,
     min_px: u32,
     denoise: DenoiseSettings,
-) -> (
-    std::vec::Vec<u16>,
-    std::vec::Vec<u32>,
-    std::vec::Vec<PaintUnit>,
-    std::vec::Vec<[u8; 3]>,
-) {
-    let total_pixels = width * height;
+) -> (std::vec::Vec<u16>, std::vec::Vec<[u8; 3]>) {
     let none = u16::MAX;
     let mut lab = uniques
         .id
@@ -1957,6 +1985,32 @@ fn paint_units(
         .collect();
     sever_label_bridges(&mut lab, &reg_lab, width, height, denoise.sever_noise_bridges);
     absorb_small_components(&mut lab, &reg_lab, width, height, min_px, denoise);
+    (lab, region_fills)
+}
+
+fn paint_units(
+    uniques: &Uniques,
+    mix: &Mixture,
+    regions: &Regions,
+    pal: &[[f32; 3]],
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    min_px: u32,
+    denoise: DenoiseSettings,
+    precomputed: Option<(&[u16], &[[u8; 3]])>,
+) -> (
+    std::vec::Vec<u16>,
+    std::vec::Vec<u32>,
+    std::vec::Vec<PaintUnit>,
+    std::vec::Vec<[u8; 3]>,
+) {
+    let total_pixels = width * height;
+    let none = u16::MAX;
+    let (lab, region_fills) = match precomputed {
+        Some((lab, fills)) => (lab.to_vec(), fills.to_vec()),
+        None => label_map(uniques, mix, regions, pal, pixels, width, height, min_px, denoise),
+    };
     let mut comp = vec![u32::MAX; total_pixels];
     let mut units = std::vec::Vec::new();
     let mut stack = std::vec::Vec::new();
@@ -2006,11 +2060,30 @@ const REGION_FILL_SAMPLE_CAP: usize = 8192;
 /// renders too dark/light. The median of the actual pixels is robust to that
 /// drift, so flat regions are painted from it instead.
 fn region_median_fills(lab: &[u16], pixels: &[u8], regions: &Regions, pal: &[V3]) -> Vec<[u8; 3]> {
-    let mut buckets: Vec<Vec<[u8; 3]>> = (0..regions.kinds.len()).map(|_| Vec::new()).collect();
+    let n_regions = regions.kinds.len();
+    let mut counts = vec![0_usize; n_regions];
+    for &reg in lab {
+        if reg != u16::MAX {
+            counts[reg as usize] += 1;
+        }
+    }
+    let steps: std::vec::Vec<usize> = counts
+        .iter()
+        .map(|&c| c.div_ceil(REGION_FILL_SAMPLE_CAP).max(1))
+        .collect();
+    let mut buckets: Vec<Vec<[u8; 3]>> = (0..n_regions)
+        .map(|r| Vec::with_capacity(counts[r].div_ceil(steps[r])))
+        .collect();
+    let mut seen = vec![0_usize; n_regions];
     for (i, &reg) in lab.iter().enumerate() {
         if reg != u16::MAX {
-            let p = i * 4;
-            buckets[reg as usize].push([pixels[p], pixels[p + 1], pixels[p + 2]]);
+            let r = reg as usize;
+            let k = seen[r];
+            seen[r] = k + 1;
+            if k.is_multiple_of(steps[r]) {
+                let p = i * 4;
+                buckets[r].push([pixels[p], pixels[p + 1], pixels[p + 2]]);
+            }
         }
     }
     buckets
@@ -2087,6 +2160,58 @@ fn unit_for_region_within(
     }
     None
 }
+/// Block grid over units for fast "nearest unit of region R within radius r"
+/// lookups (used by the edge-band fallback which otherwise scans up to
+/// 25×25 pixels per query).
+struct UnitGrid {
+    cols: usize,
+    rows: usize,
+    cells: std::vec::Vec<std::vec::Vec<(u16, u32, u16, u16)>>,
+}
+
+impl UnitGrid {
+    const BLOCK: usize = 4;
+
+    fn new(lab: &[u16], comp: &[u32], width: usize, height: usize) -> Self {
+        let cols = width.div_ceil(Self::BLOCK);
+        let rows = height.div_ceil(Self::BLOCK);
+        let mut cells: std::vec::Vec<std::vec::Vec<(u16, u32, u16, u16)>> =
+            (0..cols * rows).map(|_| std::vec::Vec::new()).collect();
+        for i in 0..width * height {
+            let unit = comp[i];
+            if unit == u32::MAX {
+                continue;
+            }
+            let (x, y) = (i % width, i / width);
+            let cell = &mut cells[(y / Self::BLOCK) * cols + x / Self::BLOCK];
+            if !cell.iter().any(|e| e.1 == unit) {
+                cell.push((lab[i], unit, x as u16, y as u16));
+            }
+        }
+        Self { cols, rows, cells }
+    }
+
+    fn find(&self, region: u16, x: usize, y: usize, radius: usize) -> Option<u32> {
+        let bx0 = x.saturating_sub(radius) / Self::BLOCK;
+        let bx1 = (x + radius) / Self::BLOCK;
+        let by0 = y.saturating_sub(radius) / Self::BLOCK;
+        let by1 = (y + radius) / Self::BLOCK;
+        for by in by0..=by1.min(self.rows.saturating_sub(1)) {
+            for bx in bx0..=bx1.min(self.cols.saturating_sub(1)) {
+                for &(r, unit, ex, ey) in &self.cells[by * self.cols + bx] {
+                    if r == region {
+                        let (ex, ey) = (usize::from(ex), usize::from(ey));
+                        if ex.abs_diff(x) <= radius && ey.abs_diff(y) <= radius {
+                            return Some(unit);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
 fn paint_of_rank(
     rank: usize,
     unit_of_rank: &[usize],
